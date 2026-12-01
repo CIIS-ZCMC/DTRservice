@@ -17,7 +17,7 @@ class SyncBiometricsToDevice extends Command
      */
     protected $signature = 'biometrics:sync-device 
                             {device_sn? : Target device serial number}
-                            {--pin= : Specific biometric ID / PIN to sync}
+                            {--pin= : Specific biometric ID(s) / PIN(s) to sync (comma-separated for multiple, e.g. 2752,1437)}
                             {--all-devices : Push to all active registered devices}
                             {--clean-unused-fingers : Delete unenrolled finger slots from devices (default behavior)}
                             {--no-clean : Do not delete unenrolled finger slots from devices}
@@ -125,14 +125,21 @@ class SyncBiometricsToDevice extends Command
             }
         });
 
-        if ($pin) {
-            $hasHrblizIdCol = \Illuminate\Support\Facades\Schema::hasColumn('biometrics', 'hrbliz_biometric_id');
-            $usersQuery->where(function ($q) use ($pin, $hasHrblizIdCol) {
-                $q->where('biometric_id', $pin);
-                if ($hasHrblizIdCol) {
-                    $q->orWhere('hrbliz_biometric_id', $pin);
-                }
-            });
+        if ($pin !== null && trim((string)$pin) !== '') {
+            $pins = array_values(array_unique(array_filter(
+                array_map('trim', explode(',', (string)$pin)),
+                fn($v) => $v !== ''
+            )));
+
+            if (!empty($pins)) {
+                $hasHrblizIdCol = \Illuminate\Support\Facades\Schema::hasColumn('biometrics', 'hrbliz_biometric_id');
+                $usersQuery->where(function ($q) use ($pins, $hasHrblizIdCol) {
+                    $q->whereIn('biometric_id', $pins);
+                    if ($hasHrblizIdCol) {
+                        $q->orWhereIn('hrbliz_biometric_id', $pins);
+                    }
+                });
+            }
         }
 
         $totalUsers = (clone $usersQuery)->count();

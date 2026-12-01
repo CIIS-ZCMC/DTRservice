@@ -52,6 +52,11 @@ beforeEach(function () {
             $table->timestamps();
         });
     }
+    if (!Schema::hasColumn('biometrics', 'hrbliz_biometric_id')) {
+        Schema::table('biometrics', function (Blueprint $table) {
+            $table->unsignedBigInteger('hrbliz_biometric_id')->nullable();
+        });
+    }
 });
 
 test('command runner manifest returns allowed commands and devices', function () {
@@ -305,4 +310,401 @@ test('paginated devices endpoint filters receive sync vs send-only devices', fun
     $soNames = collect($soRes->json('data'))->pluck('device_name');
     expect($soNames)->toContain('HRBLIZ SendOnly Dev');
     expect($soNames)->not->toContain('Std Sync Dev');
+});
+
+test('command runner supports multiselect target users across multiple devices for biometrics:sync-device', function () {
+    $cmdService = app(\App\Services\DeviceCommandService::class);
+
+    $dev1 = Devices::create([
+        'device_name' => 'Sync Multi Dev 1',
+        'serial_number' => 'SN_UMULTI_1',
+        'ip_address' => '192.168.40.1',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+    $dev2 = Devices::create([
+        'device_name' => 'Sync Multi Dev 2',
+        'serial_number' => 'SN_UMULTI_2',
+        'ip_address' => '192.168.40.2',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    $tpl = json_encode([
+        ['Finger_ID' => '1', 'Size' => '900', 'Valid' => '1', 'Template' => 'TPL_DATA_1'],
+    ]);
+
+    Biometrics::create(['biometric_id' => 7001, 'name' => 'Alice Target', 'biometric' => $tpl]);
+    Biometrics::create(['biometric_id' => 7002, 'name' => 'Bob Target', 'biometric' => $tpl]);
+    Biometrics::create(['biometric_id' => 7003, 'name' => 'Charlie Excluded', 'biometric' => $tpl]);
+
+    $cmdService->clearCommands('SN_UMULTI_1');
+    $cmdService->clearCommands('SN_UMULTI_2');
+
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-device',
+        'device_target' => 'multiple',
+        'device_targets' => [$dev1->id, $dev2->id],
+        'pins' => ['7001', '7002'],
+        'params' => ['no_clean' => true, 'table' => true],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'exit_code' => 0,
+            'devices_executed' => 2,
+            'users_executed' => 2,
+            'runs_executed' => 2,
+        ]);
+
+    expect($res->json('command'))->toContain('--pin=7001,7002');
+    expect($res->json('output'))->toContain('Sync Multi Dev 1');
+    expect($res->json('output'))->toContain('Sync Multi Dev 2');
+    expect($res->json('output'))->toContain('Alice Target');
+    expect($res->json('output'))->toContain('Bob Target');
+    expect($res->json('output'))->not->toContain('Charlie Excluded');
+
+    $cmdsDev1 = collect($cmdService->getPendingCommands('SN_UMULTI_1'))->pluck('command')->implode("\n");
+    $cmdsDev2 = collect($cmdService->getPendingCommands('SN_UMULTI_2'))->pluck('command')->implode("\n");
+
+    expect($cmdsDev1)->toContain('PIN=7001')->toContain('PIN=7002')->not->toContain('PIN=7003');
+    expect($cmdsDev2)->toContain('PIN=7001')->toContain('PIN=7002')->not->toContain('PIN=7003');
+
+    $cmdService->clearCommands('SN_UMULTI_1');
+    $cmdService->clearCommands('SN_UMULTI_2');
+});
+
+test('command runner iterates per-PIN across multiple devices for single-PIN commands and validates PINs', function () {
+    $dev1 = Devices::create([
+        'device_name' => 'Status Dev A',
+        'serial_number' => 'SN_STAT_A',
+        'ip_address' => '192.168.41.1',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+    $dev2 = Devices::create([
+        'device_name' => 'Status Dev B',
+        'serial_number' => 'SN_STAT_B',
+        'ip_address' => '192.168.41.2',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create(['biometric_id' => 7101, 'name' => 'Maria Santos']);
+    Biometrics::create(['biometric_id' => 7102, 'name' => 'Pedro Reyes']);
+
+    // 2 devices x 2 users = 4 runs for biometrics:command-status
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:command-status',
+        'device_target' => 'multiple',
+        'device_targets' => [$dev1->id, $dev2->id],
+        'pins' => ['7101', '7102', '7101'], // duplicate should be deduplicated
+        'params' => ['limit' => 5],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'exit_code' => 0,
+            'devices_executed' => 2,
+            'users_executed' => 2,
+            'runs_executed' => 4,
+        ]);
+
+    $output = $res->json('output');
+    expect($output)->toContain('[1/4]');
+    expect($output)->toContain('[4/4]');
+    expect($output)->toContain('PIN 7101 (Maria Santos)');
+    expect($output)->toContain('PIN 7102 (Pedro Reyes)');
+
+    // Rejects invalid non-numeric PINs with 422
+    $invalid = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-device',
+        'device_target' => 'all',
+        'pins' => ['7101', 'invalid_pin'],
+    ]);
+
+    $invalid->assertStatus(422)
+        ->assertJson(['success' => false]);
+});
+
+test('command runner manifest exposes native_multi_pin_commands and employee search returns total count', function () {
+    Biometrics::create(['biometric_id' => 7201, 'name' => 'Search User One']);
+    Biometrics::create(['biometric_id' => 7202, 'name' => 'Search User Two']);
+
+    $manifest = $this->getJson('/api/command-runner/manifest');
+    $manifest->assertStatus(200);
+    expect($manifest->json('native_multi_pin_commands'))->toContain('biometrics:sync-device');
+    expect($manifest->json('native_multi_pin_commands'))->toContain('biometrics:delete-user');
+    expect($manifest->json('native_multi_pin_commands'))->toContain('app:biometric-delete');
+
+    $empRes = $this->getJson('/api/command-runner/employees?q=Search+User&limit=1');
+    $empRes->assertStatus(200);
+    expect($empRes->json('employees'))->toHaveCount(1);
+    expect($empRes->json('total'))->toBeGreaterThanOrEqual(2);
+});
+
+test('multi-user sync preserves HRBLIZ dual-ID selection per device without altering HRBLIZ logic', function () {
+    $cmdService = app(\App\Services\DeviceCommandService::class);
+
+    $stdDev = Devices::create([
+        'device_name' => 'Standard Attendance Dev',
+        'serial_number' => 'SN_STD_DUAL',
+        'ip_address' => '192.168.42.1',
+        'is_active' => 1,
+        'is_hrbliz' => 0,
+        'receiver_by_default' => 1,
+    ]);
+    $hrbDev = Devices::create([
+        'device_name' => 'HRBLIZ Receive Sync Dev',
+        'serial_number' => 'SN_HRB_DUAL',
+        'ip_address' => '192.168.42.2',
+        'is_active' => 1,
+        'is_hrbliz' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    $tpl = json_encode([
+        ['Finger_ID' => '2', 'Size' => '850', 'Valid' => '1', 'Template' => 'TPL_DUAL_2'],
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 8101,
+        'hrbliz_biometric_id' => 9101,
+        'name' => 'Dual ID User One',
+        'biometric' => $tpl,
+    ]);
+    Biometrics::create([
+        'biometric_id' => 8102,
+        'hrbliz_biometric_id' => 9102,
+        'name' => 'Dual ID User Two',
+        'biometric' => $tpl,
+    ]);
+
+    $cmdService->clearCommands('SN_STD_DUAL');
+    $cmdService->clearCommands('SN_HRB_DUAL');
+
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-device',
+        'device_target' => 'multiple',
+        'device_targets' => [$stdDev->id, $hrbDev->id],
+        'pins' => ['8101', '8102'],
+        'params' => ['no_clean' => true, 'table' => true],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'devices_executed' => 2,
+            'users_executed' => 2,
+            'runs_executed' => 2,
+        ]);
+
+    $stdCmds = collect($cmdService->getPendingCommands('SN_STD_DUAL'))->pluck('command')->implode("\n");
+    $hrbCmds = collect($cmdService->getPendingCommands('SN_HRB_DUAL'))->pluck('command')->implode("\n");
+
+    // Standard device receives biometric_id (8101, 8102)
+    expect($stdCmds)->toContain('PIN=8101')->toContain('PIN=8102')
+        ->not->toContain('PIN=9101')->not->toContain('PIN=9102');
+
+    // HRBLIZ device receives hrbliz_biometric_id (9101, 9102)
+    expect($hrbCmds)->toContain('PIN=9101')->toContain('PIN=9102')
+        ->not->toContain('PIN=8101')->not->toContain('PIN=8102');
+
+    $cmdService->clearCommands('SN_STD_DUAL');
+    $cmdService->clearCommands('SN_HRB_DUAL');
+});
+
+test('command runner manifest exposes native_multi_pin_commands and employee search returns total', function () {
+    Biometrics::create(['biometric_id' => 2752, 'name' => 'Teh, Doreen Rae Gomez']);
+    Biometrics::create(['biometric_id' => 27520, 'name' => 'Other User']);
+    Biometrics::create(['biometric_id' => 1437, 'name' => 'Juan Dela Cruz']);
+
+    $manifest = $this->getJson('/api/command-runner/manifest');
+    $manifest->assertStatus(200);
+    expect($manifest->json('native_multi_pin_commands'))->toContain('biometrics:sync-device');
+    expect($manifest->json('native_multi_pin_commands'))->toContain('biometrics:delete-user');
+    expect($manifest->json('native_multi_pin_commands'))->toContain('app:biometric-delete');
+
+    // Exact PIN match should be prioritized first and total returned
+    $search = $this->getJson('/api/command-runner/employees?q=2752');
+    $search->assertStatus(200);
+    expect($search->json('total'))->toBe(2);
+    expect($search->json('employees.0.biometric_id'))->toBe('2752');
+    expect($search->json('employees.0.name'))->toBe('Teh, Doreen Rae Gomez');
+
+    // Empty search lists enrolled users for dropdown browsing
+    $browse = $this->getJson('/api/command-runner/employees?limit=2');
+    $browse->assertStatus(200);
+    expect(count($browse->json('employees')))->toBe(2);
+    expect($browse->json('total'))->toBeGreaterThanOrEqual(3);
+});
+
+test('command runner syncs multiple selected target users across multiple selected devices natively', function () {
+    $dev1 = Devices::create([
+        'device_name' => 'Lobby Terminal 1',
+        'serial_number' => 'SN_MU_SYNC_1',
+        'ip_address' => '192.168.40.1',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+    $dev2 = Devices::create([
+        'device_name' => 'Lobby Terminal 2',
+        'serial_number' => 'SN_MU_SYNC_2',
+        'ip_address' => '192.168.40.2',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    $tpl = json_encode([
+        ['Finger_ID' => '0', 'Size' => '500', 'Valid' => '1', 'Template' => 'TPL_DATA_0'],
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 2752,
+        'name' => 'Teh, Doreen Rae Gomez',
+        'biometric' => $tpl,
+    ]);
+    Biometrics::create([
+        'biometric_id' => 1437,
+        'name' => 'Dela Cruz, Juan',
+        'biometric' => $tpl,
+    ]);
+    Biometrics::create([
+        'biometric_id' => 9999,
+        'name' => 'Unselected Employee',
+        'biometric' => $tpl,
+    ]);
+
+    $cmdService = app(\App\Services\DeviceCommandService::class);
+    $cmdService->clearCommands('SN_MU_SYNC_1');
+    $cmdService->clearCommands('SN_MU_SYNC_2');
+
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-device',
+        'device_target' => 'multiple',
+        'device_targets' => [$dev1->id, $dev2->id],
+        'pins' => ['2752', '1437', '2752'], // duplicate should be deduplicated
+        'params' => [
+            'no_clean' => true,
+            'table' => true,
+        ],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'exit_code' => 0,
+            'devices_executed' => 2,
+            'users_executed' => 2,
+            'runs_executed' => 2,
+        ]);
+
+    expect($res->json('command'))->toContain('--pin=2752,1437');
+    expect($res->json('output'))->toContain('Lobby Terminal 1');
+    expect($res->json('output'))->toContain('Lobby Terminal 2');
+    expect($res->json('output'))->toContain('2 User(s): 2752, 1437');
+
+    foreach (['SN_MU_SYNC_1', 'SN_MU_SYNC_2'] as $sn) {
+        $queued = collect($cmdService->getPendingCommands($sn))->pluck('command')->implode("\n");
+        expect($queued)->toContain('PIN=2752');
+        expect($queued)->toContain('PIN=1437');
+        expect($queued)->not->toContain('PIN=9999');
+        $cmdService->clearCommands($sn);
+    }
+});
+
+test('command runner iterates per device and per user for single-PIN commands and labels output headers', function () {
+    $dev1 = Devices::create([
+        'device_name' => 'ER Terminal A',
+        'serial_number' => 'SN_ITER_1',
+        'ip_address' => '192.168.41.1',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+    $dev2 = Devices::create([
+        'device_name' => 'ER Terminal B',
+        'serial_number' => 'SN_ITER_2',
+        'ip_address' => '192.168.41.2',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create(['biometric_id' => 3001, 'name' => 'Santos, Maria']);
+    Biometrics::create(['biometric_id' => 3002, 'name' => 'Reyes, Jose']);
+
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:command-status',
+        'device_target' => 'multiple',
+        'device_targets' => [$dev1->id, $dev2->id],
+        'pins' => ['3001', '3002'],
+        'params' => ['limit' => 5],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'exit_code' => 0,
+            'devices_executed' => 2,
+            'users_executed' => 2,
+            'runs_executed' => 4,
+        ]);
+
+    $output = $res->json('output');
+    expect($output)->toContain('[1/4] ER Terminal A');
+    expect($output)->toContain('PIN 3001 (Santos, Maria)');
+    expect($output)->toContain('[4/4] ER Terminal B');
+    expect($output)->toContain('PIN 3002 (Reyes, Jose)');
+});
+
+test('command runner dispatches multiple target users natively to biometrics:delete-user', function () {
+    $dev = Devices::create([
+        'device_name' => 'Queue Only Test Device',
+        'serial_number' => 'SN_DEL_MULTI',
+        'ip_address' => '',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    $cmdService = app(\App\Services\DeviceCommandService::class);
+    $cmdService->clearCommands('SN_DEL_MULTI');
+
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:delete-user',
+        'device_target' => (string)$dev->id,
+        'device_targets' => [$dev->id],
+        'pins' => ['5180', '5181'],
+    ]);
+
+    $res->assertStatus(200)
+        ->assertJson([
+            'success' => true,
+            'exit_code' => 0,
+            'devices_executed' => 1,
+            'users_executed' => 2,
+            'runs_executed' => 1,
+        ]);
+
+    expect($res->json('command'))->toContain('biometrics:delete-user 5180,5181 SN_DEL_MULTI');
+
+    $queued = collect($cmdService->getPendingCommands('SN_DEL_MULTI'))->pluck('command')->all();
+    expect($queued)->toContain('DATA DELETE USER PIN=5180');
+    expect($queued)->toContain('DATA DELETE USER PIN=5181');
+
+    $cmdService->clearCommands('SN_DEL_MULTI');
+});
+
+test('command runner rejects invalid non-numeric PINs in pins array with 422', function () {
+    $res = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-device',
+        'device_target' => 'all',
+        'pins' => ['2752', 'not-a-pin'],
+    ]);
+
+    $res->assertStatus(422)
+        ->assertJson([
+            'success' => false,
+        ]);
+    expect($res->json('message'))->toContain('Invalid Biometric PIN');
 });

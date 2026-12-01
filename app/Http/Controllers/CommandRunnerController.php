@@ -189,41 +189,72 @@ class CommandRunnerController extends Controller
         return response()->json([
             'success' => true,
             'commands' => self::ALLOWED_COMMANDS,
+            'native_multi_pin_commands' => self::NATIVE_MULTI_PIN_COMMANDS,
             'devices' => $devices,
             'finger_names' => Biometrics::FINGER_NAMES,
         ]);
     }
 
     /**
-     * Search enrolled employees by PIN or name for autocomplete
+     * Commands that natively accept multiple PINs in a single Artisan invocation.
+     */
+    protected const NATIVE_MULTI_PIN_COMMANDS = [
+        'biometrics:sync-device',
+        'biometrics:delete-user',
+        'app:biometric-delete',
+    ];
+
+    /**
+     * Search enrolled employees by PIN or name for multi-select picker
      */
     public function searchEmployees(Request $request): JsonResponse
     {
         $q = trim((string)$request->query('q', ''));
+        $limit = max(1, min(100, (int)$request->query('limit', 30)));
 
-        $query = Biometrics::select('id', 'biometric_id', 'name');
+        $hasHrblizId = Schema::hasColumn('biometrics', 'hrbliz_biometric_id');
+        $columns = ['id', 'biometric_id', 'name'];
+        if ($hasHrblizId) {
+            $columns[] = 'hrbliz_biometric_id';
+        }
+
+        $query = Biometrics::select($columns);
 
         if ($q !== '') {
-            $query->where(function ($sub) use ($q) {
+            $query->where(function ($sub) use ($q, $hasHrblizId) {
                 $sub->where('biometric_id', 'LIKE', "{$q}%")
                     ->orWhere('name', 'LIKE', "%{$q}%");
+                if ($hasHrblizId) {
+                    $sub->orWhere('hrbliz_biometric_id', 'LIKE', "{$q}%");
+                }
             });
         }
 
+        $total = (clone $query)->count();
+
+        if ($q !== '' && ctype_digit($q)) {
+            $query->orderByRaw('CASE WHEN biometric_id = ? THEN 0 ELSE 1 END', [(int)$q]);
+        }
+
         $results = $query->orderBy('biometric_id', 'asc')
-            ->limit(25)
+            ->limit($limit)
             ->get();
 
-        $employees = $results->map(function ($b) {
-            return [
+        $employees = $results->map(function ($b) use ($hasHrblizId) {
+            $row = [
                 'biometric_id' => (string)$b->biometric_id,
                 'name' => $b->name ?: 'Employee #' . $b->biometric_id,
             ];
+            if ($hasHrblizId && !empty($b->hrbliz_biometric_id)) {
+                $row['hrbliz_biometric_id'] = (string)$b->hrbliz_biometric_id;
+            }
+            return $row;
         });
 
         return response()->json([
             'success' => true,
             'employees' => $employees,
+            'total' => $total,
         ]);
     }
 
@@ -310,37 +341,117 @@ class CommandRunnerController extends Controller
             }
         }
 
-        // Validate PIN requirement
-        $pin = $request->input('pin');
-        if (!empty($pin)) {
-            $pin = (int)$pin;
-        } else {
-            $pin = null;
+        // Resolve PIN target(s) - supports single `pin` (numeric or comma/space-separated) and multi-select `pins` ([pin1, pin2, ...])
+        $rawPins = $request->input('pins');
+        $rawSinglePin = $request->input('pin');
+        $pinCandidates = [];
+
+        if (is_array($rawPins) && count($rawPins) > 0) {
+            foreach ($rawPins as $val) {
+                if (is_scalar($val)) {
+                    foreach (preg_split('/[\s,;]+/', trim((string)$val)) as $part) {
+                        if ($part !== '') {
+                            $pinCandidates[] = $part;
+                        }
+                    }
+                }
+            }
+        } elseif ($rawSinglePin !== null && $rawSinglePin !== '') {
+            foreach (preg_split('/[\s,;]+/', trim((string)$rawSinglePin)) as $part) {
+                if ($part !== '') {
+                    $pinCandidates[] = $part;
+                }
+            }
         }
 
-        if ($commandConfig['pin_requirement'] === 'required' && empty($pin)) {
+        $targetPins = [];
+        if ($commandConfig['pin_requirement'] !== 'none') {
+            foreach ($pinCandidates as $candidate) {
+                if (!ctype_digit((string)$candidate) || (int)$candidate <= 0) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Invalid Biometric PIN: [{$candidate}]. PINs must be positive numeric values.",
+                    ], 422);
+                }
+                $pinInt = (int)$candidate;
+                if (!in_array($pinInt, $targetPins, true)) {
+                    $targetPins[] = $pinInt;
+                }
+            }
+        }
+
+        if ($commandConfig['pin_requirement'] === 'required' && empty($targetPins)) {
             return response()->json([
                 'success' => false,
-                'message' => "Command [{$commandKey}] requires a valid Employee Biometric PIN.",
+                'message' => "Command [{$commandKey}] requires at least one valid Employee Biometric PIN.",
             ], 422);
         }
 
-        // Determine execution units: single run (all devices or command with no device target) vs per-device runs
-        $executionTargets = ($commandConfig['device_requirement'] === 'none' || $isAllDevices || empty($targetDevices))
+        // Determine execution devices: single run (all devices or command with no device target) vs per-device runs
+        $executionDevices = ($commandConfig['device_requirement'] === 'none' || $isAllDevices || empty($targetDevices))
             ? [null]
             : $targetDevices;
 
-        $isMultiDevice = count($executionTargets) > 1;
+        // Determine PIN batches: commands with native multi-PIN support receive all PINs at once;
+        // single-PIN commands execute once per selected PIN.
+        if (empty($targetPins)) {
+            $executionPinBatches = [[]];
+        } elseif (in_array($commandKey, self::NATIVE_MULTI_PIN_COMMANDS, true)) {
+            $executionPinBatches = [$targetPins];
+        } else {
+            $executionPinBatches = array_map(fn(int $p) => [$p], $targetPins);
+        }
+
+        $jobs = [];
+        foreach ($executionDevices as $targetDev) {
+            foreach ($executionPinBatches as $pinBatch) {
+                $jobs[] = [
+                    'device' => $targetDev,
+                    'pins' => $pinBatch,
+                ];
+            }
+        }
+
+        // Resolve employee names for crisp multi-run console headers
+        $pinNameMap = [];
+        if (!empty($targetPins) && Schema::hasTable('biometrics')) {
+            $hasHrblizId = Schema::hasColumn('biometrics', 'hrbliz_biometric_id');
+            $bioCols = ['biometric_id', 'name'];
+            if ($hasHrblizId) {
+                $bioCols[] = 'hrbliz_biometric_id';
+            }
+            $bios = Biometrics::select($bioCols)
+                ->where(function ($q) use ($targetPins, $hasHrblizId) {
+                    $q->whereIn('biometric_id', $targetPins);
+                    if ($hasHrblizId) {
+                        $q->orWhereIn('hrbliz_biometric_id', $targetPins);
+                    }
+                })
+                ->get();
+
+            foreach ($bios as $bio) {
+                if ($bio->biometric_id) {
+                    $pinNameMap[(int)$bio->biometric_id] = $bio->name ?: ('PIN #' . $bio->biometric_id);
+                }
+                if ($hasHrblizId && $bio->hrbliz_biometric_id) {
+                    $pinNameMap[(int)$bio->hrbliz_biometric_id] = $bio->name ?: ('PIN #' . $bio->hrbliz_biometric_id);
+                }
+            }
+        }
+
+        $totalJobs = count($jobs);
+        $isMultiRun = $totalJobs > 1;
         $startTime = microtime(true);
         $cliStrings = [];
         $outputChunks = [];
         $overallExitCode = 0;
 
         try {
-            $totalTargets = count($executionTargets);
-            foreach ($executionTargets as $idx => $targetDev) {
+            foreach ($jobs as $idx => $job) {
+                $targetDev = $job['device'];
+                $pinBatch = $job['pins'];
                 $mode = $targetDev === null ? 'all' : 'single';
-                $artisanParams = $this->buildArtisanParams($commandKey, $mode, $targetDev, $pin, $params);
+                $artisanParams = $this->buildArtisanParams($commandKey, $mode, $targetDev, $pinBatch, $params);
                 $cliString = $this->buildCliString($commandKey, $artisanParams);
                 $cliStrings[] = "php artisan {$cliString}";
 
@@ -353,13 +464,36 @@ class CommandRunnerController extends Controller
                     $overallExitCode = $exitCode;
                 }
 
-                if ($isMultiDevice && $targetDev !== null) {
+                if ($isMultiRun) {
                     $num = $idx + 1;
-                    $snLabel = $targetDev->serial_number ?: 'No SN';
-                    $ipLabel = $targetDev->ip_address ?: 'No IP';
                     $statusLabel = $exitCode === 0 ? 'OK' : "EXIT {$exitCode}";
+                    $labelParts = [];
+
+                    if ($targetDev !== null) {
+                        $snLabel = $targetDev->serial_number ?: 'No SN';
+                        $ipLabel = $targetDev->ip_address ?: 'No IP';
+                        $labelParts[] = "{$targetDev->device_name} ({$ipLabel} | SN: {$snLabel})";
+                    } elseif ($commandConfig['device_requirement'] !== 'none') {
+                        $labelParts[] = 'All Active Devices';
+                    }
+
+                    if (!empty($pinBatch)) {
+                        if (count($pinBatch) === 1) {
+                            $p = $pinBatch[0];
+                            $empName = $pinNameMap[$p] ?? null;
+                            $labelParts[] = $empName ? "PIN {$p} ({$empName})" : "PIN {$p}";
+                        } else {
+                            $preview = implode(', ', array_slice($pinBatch, 0, 5));
+                            if (count($pinBatch) > 5) {
+                                $preview .= ', +' . (count($pinBatch) - 5) . ' more';
+                            }
+                            $labelParts[] = count($pinBatch) . " User(s): {$preview}";
+                        }
+                    }
+
+                    $scopeLabel = implode(' • ', $labelParts);
                     $header = str_repeat('=', 72) . "\n"
-                        . "[{$num}/{$totalTargets}] {$targetDev->device_name} ({$ipLabel} | SN: {$snLabel}) [{$statusLabel}]\n"
+                        . "[{$num}/{$totalJobs}] {$scopeLabel} [{$statusLabel}]\n"
                         . "$ php artisan {$cliString}\n"
                         . str_repeat('=', 72) . "\n";
                     $outputChunks[] = $header . ($outputText ?: '(Command completed with no terminal output)');
@@ -378,7 +512,9 @@ class CommandRunnerController extends Controller
                 'duration' => "{$duration}s",
                 'duration_ms' => (int)($duration * 1000),
                 'executed_at' => now()->toDateTimeString(),
-                'devices_executed' => $isMultiDevice ? count($executionTargets) : ($executionTargets[0] ? 1 : null),
+                'devices_executed' => count($executionDevices) > 1 ? count($executionDevices) : ($executionDevices[0] ? 1 : null),
+                'users_executed' => !empty($targetPins) ? count($targetPins) : null,
+                'runs_executed' => $totalJobs,
             ]);
         } catch (\InvalidArgumentException $e) {
             return response()->json([
@@ -403,15 +539,19 @@ class CommandRunnerController extends Controller
 
     /**
      * Build Artisan arguments and options for a single command invocation.
+     *
+     * @param array<int, int> $pins
      */
     protected function buildArtisanParams(
         string $commandKey,
         string $deviceTarget,
         ?Devices $device,
-        ?int $pin,
+        array $pins,
         array $params
     ): array {
         $artisanParams = [];
+        $firstPin = $pins[0] ?? null;
+        $commaPins = !empty($pins) ? implode(',', array_map('strval', $pins)) : null;
 
         switch ($commandKey) {
             case 'biometrics:sync-device':
@@ -423,8 +563,8 @@ class CommandRunnerController extends Controller
                     throw new \InvalidArgumentException('Target device or --all-devices is required.');
                 }
 
-                if ($pin) {
-                    $artisanParams['--pin'] = (string)$pin;
+                if ($commaPins !== null) {
+                    $artisanParams['--pin'] = $commaPins;
                 }
 
                 if (!empty($params['no_clean'])) {
@@ -437,7 +577,7 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:check-device':
-                $artisanParams['pin'] = (string)$pin;
+                $artisanParams['pin'] = (string)$firstPin;
 
                 if ($deviceTarget === 'all') {
                     $artisanParams['--all-devices'] = true;
@@ -458,7 +598,7 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:check-device-match':
-                $artisanParams['pin'] = (string)$pin;
+                $artisanParams['pin'] = (string)$firstPin;
 
                 if ($deviceTarget === 'all') {
                     $artisanParams['--all-devices'] = true;
@@ -483,8 +623,8 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:find-duplicates':
-                if ($pin) {
-                    $artisanParams['pin'] = (string)$pin;
+                if ($firstPin !== null) {
+                    $artisanParams['pin'] = (string)$firstPin;
                 } else {
                     $artisanParams['--all'] = true;
                 }
@@ -494,8 +634,8 @@ class CommandRunnerController extends Controller
                 if ($device) {
                     $artisanParams['--device'] = $device->serial_number;
                 }
-                if ($pin) {
-                    $artisanParams['--pin'] = (string)$pin;
+                if ($firstPin !== null) {
+                    $artisanParams['--pin'] = (string)$firstPin;
                 }
                 if (!empty($params['status'])) {
                     $artisanParams['--status'] = strtoupper($params['status']);
@@ -512,7 +652,7 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:delete-user':
-                $artisanParams['pin'] = (string)$pin;
+                $artisanParams['pin'] = (string)$commaPins;
 
                 if ($deviceTarget === 'all') {
                     $artisanParams['--all-devices'] = true;
@@ -528,8 +668,8 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'app:biometric-delete':
-                if ($pin) {
-                    $artisanParams['pins'] = [(string)$pin];
+                if (!empty($pins)) {
+                    $artisanParams['pins'] = array_map('strval', $pins);
                 }
                 if ($deviceTarget === 'all') {
                     $artisanParams['--all-devices'] = true;
@@ -549,7 +689,7 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:delete-finger':
-                $artisanParams['pin'] = (string)$pin;
+                $artisanParams['pin'] = (string)$firstPin;
                 if (!isset($params['fid']) || $params['fid'] === '') {
                     throw new \InvalidArgumentException('Finger ID slot (0-9) is required.');
                 }
@@ -557,8 +697,8 @@ class CommandRunnerController extends Controller
                 break;
 
             case 'biometrics:import-from-logs':
-                if ($pin) {
-                    $artisanParams['--pin'] = (string)$pin;
+                if ($firstPin !== null) {
+                    $artisanParams['--pin'] = (string)$firstPin;
                 }
                 if (!empty($params['sync_devices'])) {
                     $artisanParams['--sync-devices'] = true;
@@ -592,8 +732,8 @@ class CommandRunnerController extends Controller
                     }
                 }
 
-                if ($pin) {
-                    $artisanParams['--pin'] = (string)$pin;
+                if ($firstPin !== null) {
+                    $artisanParams['--pin'] = (string)$firstPin;
                 }
                 break;
 

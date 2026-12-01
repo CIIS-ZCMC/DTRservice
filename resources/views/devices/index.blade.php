@@ -1355,50 +1355,71 @@
                         <div id="cmdDeviceChips" class="hidden flex flex-wrap gap-1.5 pt-0.5 max-h-24 overflow-y-auto scrollbar-thin"></div>
                     </div>
 
-                    <!-- 3. Target User / PIN Selector (Interactive Autocomplete + Manual PIN) -->
-                    <div id="cmdPinGroup" class="space-y-1.5">
-                        <div class="flex items-center justify-between">
+                    <!-- 3. Target User(s) / Biometric PIN(s) (Searchable Multi-Select + Bulk Manual PIN) -->
+                    <div id="cmdPinGroup" class="space-y-1.5 relative">
+                        <div class="flex items-center justify-between gap-2">
                             <label class="block text-xs font-bold uppercase tracking-wider themed-text-secondary">
-                                <i class="fas fa-user text-emerald-500 mr-1"></i> Target User / Biometric PIN
+                                <i class="fas fa-users text-emerald-500 mr-1"></i> Target User(s) / Biometric PIN(s)
                             </label>
-                            <span id="cmdPinBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded pill-amber">
-                                Optional
-                            </span>
-                        </div>
-
-                        <!-- Selected User Tag / Chip (when chosen) -->
-                        <div id="cmdSelectedUserChip" class="hidden p-2.5 rounded-xl pill-blue flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                                <div class="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-xs">
-                                    <i class="fas fa-id-badge"></i>
-                                </div>
-                                <div>
-                                    <div class="text-xs font-bold themed-text-primary" id="cmdSelectedUserName">Employee Name</div>
-                                    <div class="text-[10px] text-blue-600 dark:text-blue-400 font-mono">Biometric PIN: <span id="cmdSelectedUserPin" class="font-bold">0</span></div>
-                                </div>
-                            </div>
-                            <button type="button" id="cmdClearUserBtn" class="themed-text-muted hover:text-rose-500 p-1 text-xs cursor-pointer" title="Clear selected employee">
-                                <i class="fas fa-times-circle"></i>
-                            </button>
-                        </div>
-
-                        <!-- Autocomplete Search Input -->
-                        <div class="relative" id="cmdUserSearchWrapper">
-                            <div class="relative">
-                                <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 themed-text-muted text-xs"></i>
-                                <input type="text" id="cmdUserSearchInput" placeholder="Search employee name or enter numeric PIN..." 
-                                    class="w-full themed-input rounded-xl pl-8 pr-8 py-2 text-xs font-semibold placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                                    autocomplete="off">
-                                <span id="cmdUserSearchSpinner" class="hidden absolute right-3 top-1/2 -translate-y-1/2 text-blue-500 dark:text-blue-400 text-xs">
-                                    <i class="fas fa-circle-notch fa-spin"></i>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <span id="cmdUserCountBadge" class="hidden text-[10px] font-semibold px-2 py-0.5 rounded pill-indigo">
+                                    0 Selected
+                                </span>
+                                <span id="cmdPinBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded pill-blue">
+                                    Optional
                                 </span>
                             </div>
+                        </div>
 
-                            <!-- Autocomplete Dropdown Menu -->
-                            <div id="cmdUserDropdown" class="hidden absolute left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto themed-card border themed-border rounded-xl shadow-2xl z-30 divide-y themed-border">
-                                <!-- Suggestions injected via JS -->
+                        <!-- Multi-Select Dropdown Trigger -->
+                        <button type="button" id="cmdUserTrigger"
+                            class="w-full themed-input rounded-xl px-3 py-2 text-xs font-semibold text-left flex items-center justify-between gap-2 focus:ring-2 focus:ring-blue-500 focus:outline-none cursor-pointer">
+                            <span id="cmdUserTriggerText" class="truncate">👥 All Enrolled Users (Optional)</span>
+                            <i id="cmdUserChevron" class="fas fa-chevron-down text-[10px] themed-text-muted shrink-0 transition-transform"></i>
+                        </button>
+
+                        <!-- Dropdown Panel -->
+                        <div id="cmdUserDropdown" class="hidden absolute left-0 right-0 top-full mt-1 themed-card border themed-border rounded-xl shadow-2xl z-40 overflow-hidden">
+                            <!-- Search / Bulk PIN Input -->
+                            <div class="p-2 border-b themed-border">
+                                <div class="relative">
+                                    <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 themed-text-muted text-[11px]"></i>
+                                    <input type="text" id="cmdUserSearchInput" placeholder="Search name, PIN, or paste PINs (e.g. 2752, 1437)..."
+                                        autocomplete="off"
+                                        class="w-full themed-input rounded-lg pl-7 pr-7 py-1.5 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                    <span id="cmdUserSearchSpinner" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-blue-500 dark:text-blue-400 text-xs">
+                                        <i class="fas fa-circle-notch fa-spin"></i>
+                                    </span>
+                                    <button type="button" id="cmdUserSearchClear" class="hidden absolute right-2 top-1/2 -translate-y-1/2 themed-text-muted hover:text-rose-500 text-xs cursor-pointer" title="Clear search">
+                                        <i class="fas fa-times-circle"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Bulk Selection Actions -->
+                            <div class="px-2.5 py-1.5 border-b themed-border flex items-center justify-between gap-2 text-[11px] font-semibold" style="background: var(--bg-subcard);">
+                                <div class="flex items-center gap-3 min-w-0">
+                                    <button type="button" id="cmdUserSelectVisibleBtn" class="text-blue-500 hover:underline cursor-pointer shrink-0">
+                                        Select Visible
+                                    </button>
+                                    <span id="cmdUserResultMeta" class="text-[10px] font-normal themed-text-muted truncate"></span>
+                                </div>
+                                <button type="button" id="cmdUserClearBtn" class="text-rose-500 hover:underline cursor-pointer shrink-0">
+                                    Clear Selected
+                                </button>
+                            </div>
+
+                            <!-- Quick Add Custom / Bulk Numeric PIN(s) -->
+                            <div id="cmdUserCustomPinBox" class="hidden border-b themed-border"></div>
+
+                            <!-- Scrollable Checkbox Employee List -->
+                            <div id="cmdUserList" class="max-h-60 overflow-y-auto scrollbar-thin divide-y themed-border">
+                                <!-- Populated via JS -->
                             </div>
                         </div>
+
+                        <!-- Selected User Chips -->
+                        <div id="cmdUserChips" class="hidden flex flex-wrap gap-1.5 pt-0.5 max-h-28 overflow-y-auto scrollbar-thin"></div>
                     </div>
 
                     <!-- 4. Dynamic Options Container -->
@@ -1424,7 +1445,10 @@
                     <!-- 6. CLI Command Preview Box -->
                     <div class="space-y-1">
                         <div class="flex items-center justify-between text-[11px] uppercase tracking-wider font-bold themed-text-secondary">
-                            <span><i class="fas fa-terminal text-blue-500 dark:text-blue-400 mr-1"></i> Command Preview</span>
+                            <div class="flex items-center gap-2">
+                                <span><i class="fas fa-terminal text-blue-500 dark:text-blue-400 mr-1"></i> Command Preview</span>
+                                <span id="cmdRunCountBadge" class="hidden normal-case tracking-normal text-[10px] font-semibold px-1.5 py-0.5 rounded pill-indigo"></span>
+                            </div>
                             <button type="button" id="cmdCopyCliBtn" class="themed-text-muted hover:themed-text-primary transition-colors text-[10px] font-mono flex items-center gap-1 cursor-pointer">
                                 <i class="fas fa-copy"></i> Copy CLI
                             </button>
@@ -2617,6 +2641,13 @@
         });
         window.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                const devDropdownOpen = typeof cmdDeviceDropdown !== 'undefined' && cmdDeviceDropdown && !cmdDeviceDropdown.classList.contains('hidden');
+                const userDropdownOpen = typeof cmdUserDropdown !== 'undefined' && cmdUserDropdown && !cmdUserDropdown.classList.contains('hidden');
+                if (devDropdownOpen || userDropdownOpen) {
+                    if (typeof setCmdDeviceDropdownOpen === 'function') setCmdDeviceDropdownOpen(false);
+                    if (typeof setCmdUserDropdownOpen === 'function') setCmdUserDropdownOpen(false);
+                    return;
+                }
                 [editNameModal, restartModal, batchRestartModal, detailsModal, commandRunnerModal].forEach(m => {
                     if (m) closeModal(m);
                 });
@@ -2874,13 +2905,18 @@
         // ==================== COMMAND RUNNER LOGIC ====================
         const cmdRunner = {
             manifest: null,
+            nativeMultiPinCommands: new Set(['biometrics:sync-device', 'biometrics:delete-user', 'app:biometric-delete']),
             devices: [],
             selectedDeviceIds: new Set(),
             deviceSearch: '',
             deviceSyncFilter: 'all', // 'all' | 'receive_sync' | 'send_only'
             fingerNames: {},
-            selectedPin: null,
-            selectedEmployeeName: null,
+            selectedUsers: new Map(), // pinStr -> { pin, name, isManual, hrblizPin }
+            userResults: [],
+            userTotal: 0,
+            userSearch: '',
+            userHasLoadedInitial: false,
+            userSearchSeq: 0,
             isExecuting: false,
             debounceTimer: null,
             todayDate: new Date().toISOString().split('T')[0],
@@ -2910,19 +2946,26 @@
         const cmdDevCountSendOnly = document.getElementById('cmdDevCountSendOnly');
         const cmdPinGroup = document.getElementById('cmdPinGroup');
         const cmdPinBadge = document.getElementById('cmdPinBadge');
-        const cmdSelectedUserChip = document.getElementById('cmdSelectedUserChip');
-        const cmdSelectedUserName = document.getElementById('cmdSelectedUserName');
-        const cmdSelectedUserPin = document.getElementById('cmdSelectedUserPin');
-        const cmdClearUserBtn = document.getElementById('cmdClearUserBtn');
-        const cmdUserSearchWrapper = document.getElementById('cmdUserSearchWrapper');
+        const cmdUserCountBadge = document.getElementById('cmdUserCountBadge');
+        const cmdUserTrigger = document.getElementById('cmdUserTrigger');
+        const cmdUserTriggerText = document.getElementById('cmdUserTriggerText');
+        const cmdUserChevron = document.getElementById('cmdUserChevron');
+        const cmdUserDropdown = document.getElementById('cmdUserDropdown');
         const cmdUserSearchInput = document.getElementById('cmdUserSearchInput');
         const cmdUserSearchSpinner = document.getElementById('cmdUserSearchSpinner');
-        const cmdUserDropdown = document.getElementById('cmdUserDropdown');
+        const cmdUserSearchClear = document.getElementById('cmdUserSearchClear');
+        const cmdUserSelectVisibleBtn = document.getElementById('cmdUserSelectVisibleBtn');
+        const cmdUserResultMeta = document.getElementById('cmdUserResultMeta');
+        const cmdUserClearBtn = document.getElementById('cmdUserClearBtn');
+        const cmdUserCustomPinBox = document.getElementById('cmdUserCustomPinBox');
+        const cmdUserList = document.getElementById('cmdUserList');
+        const cmdUserChips = document.getElementById('cmdUserChips');
         const cmdDynamicOptions = document.getElementById('cmdDynamicOptions');
         const cmdDangerBox = document.getElementById('cmdDangerBox');
         const cmdDangerText = document.getElementById('cmdDangerText');
         const cmdConfirmDangerCheckbox = document.getElementById('cmdConfirmDangerCheckbox');
         const cmdCliPreview = document.getElementById('cmdCliPreview');
+        const cmdRunCountBadge = document.getElementById('cmdRunCountBadge');
         const cmdCopyCliBtn = document.getElementById('cmdCopyCliBtn');
         const cmdExecuteBtn = document.getElementById('cmdExecuteBtn');
         const cmdExecuteIcon = document.getElementById('cmdExecuteIcon');
@@ -2952,6 +2995,9 @@
                 if (res.ok && res.data && res.data.success) {
                     const isFirstLoad = !cmdRunner.manifest;
                     cmdRunner.manifest = res.data.commands || {};
+                    if (Array.isArray(res.data.native_multi_pin_commands)) {
+                        cmdRunner.nativeMultiPinCommands = new Set(res.data.native_multi_pin_commands);
+                    }
                     cmdRunner.devices = res.data.devices || [];
                     cmdRunner.fingerNames = res.data.finger_names || {};
 
@@ -3151,6 +3197,9 @@
 
         function setCmdDeviceDropdownOpen(isOpen) {
             if (!cmdDeviceDropdown) return;
+            if (isOpen && typeof setCmdUserDropdownOpen === 'function') {
+                setCmdUserDropdownOpen(false);
+            }
             cmdDeviceDropdown.classList.toggle('hidden', !isOpen);
             if (cmdDeviceChevron) {
                 cmdDeviceChevron.classList.toggle('rotate-180', isOpen);
@@ -3238,7 +3287,9 @@
                 cmdRunner.selectedDeviceIds.clear();
                 cmdRunner.selectedDeviceIds.add(Number(deviceId));
                 setCmdDeviceDropdownOpen(false);
+                setCmdUserDropdownOpen(false);
                 renderCmdDevicePicker();
+                renderCmdUserSummaryAndChips();
                 openModal(commandRunnerModal);
                 updateCliPreview();
             });
@@ -3248,7 +3299,9 @@
             openCommandRunnerBtn.addEventListener('click', () => {
                 initCommandRunner().then(() => {
                     setCmdDeviceDropdownOpen(false);
+                    setCmdUserDropdownOpen(false);
                     renderCmdDevicePicker();
+                    renderCmdUserSummaryAndChips();
                     openModal(commandRunnerModal);
                     updateCliPreview();
                 });
@@ -3337,6 +3390,7 @@
                 }
             }
 
+            renderCmdUserSummaryAndChips();
             renderDynamicOptions(cmd);
             updateCliPreview();
         }
@@ -3424,7 +3478,7 @@
                                 Searches the central biometrics table for identical fingerprint templates.
                             </p>
                             <div class="p-2.5 rounded-lg pill-blue text-[11px]">
-                                <i class="fas fa-info-circle mr-1"></i> If an Employee PIN is selected above, audits against that PIN. If no PIN is selected, audits all enrolled employees across the hospital (<code>--all</code>).
+                                <i class="fas fa-info-circle mr-1"></i> If Employee PIN(s) are selected above, audits each selected PIN. If no PIN is selected, audits all enrolled employees across the hospital (<code>--all</code>).
                             </div>
                         </div>
                     `;
@@ -3630,10 +3684,18 @@
             }
         }
 
-        // Build Live Command Preview string (supports All, Single, and Multi-Select)
-        function buildCliForTarget(cmd, targetDeviceObj, pin) {
+        // Helper: Return selected PIN strings in insertion order
+        function getSelectedCmdPins() {
+            return Array.from(cmdRunner.selectedUsers.keys());
+        }
+
+        // Build Live Command Preview string for a single Artisan invocation (device + pinBatch)
+        function buildCliForTarget(cmd, targetDeviceObj, pinBatch) {
             let parts = ['php artisan', cmd];
             const isAll = !targetDeviceObj;
+            const pins = Array.isArray(pinBatch) ? pinBatch.filter(Boolean) : (pinBatch ? [String(pinBatch)] : []);
+            const firstPin = pins.length > 0 ? pins[0] : null;
+            const commaPins = pins.length > 0 ? pins.join(',') : null;
 
             switch (cmd) {
                 case 'biometrics:sync-device':
@@ -3642,7 +3704,7 @@
                     } else {
                         parts.push(targetDeviceObj.serial_number || `DEV_${targetDeviceObj.id}`);
                     }
-                    if (pin) parts.push(`--pin=${pin}`);
+                    if (commaPins) parts.push(`--pin=${commaPins}`);
                     const cleanUnused = document.getElementById('opt_clean_unused');
                     if (cleanUnused && !cleanUnused.checked) parts.push('--no-clean');
                     const showTable = document.getElementById('opt_table');
@@ -3650,7 +3712,7 @@
                     break;
 
                 case 'biometrics:check-device':
-                    parts.push(pin ? pin : '<PIN>');
+                    parts.push(firstPin ? firstPin : '<PIN>');
                     if (isAll) {
                         parts.push('--all-devices');
                     } else {
@@ -3662,7 +3724,7 @@
                     break;
 
                 case 'biometrics:check-device-match':
-                    parts.push(pin ? pin : '<PIN>');
+                    parts.push(firstPin ? firstPin : '<PIN>');
                     if (isAll) {
                         parts.push('--all-devices');
                     } else {
@@ -3675,13 +3737,13 @@
                     break;
 
                 case 'biometrics:find-duplicates':
-                    if (pin) parts.push(pin);
+                    if (firstPin) parts.push(firstPin);
                     else parts.push('--all');
                     break;
 
                 case 'biometrics:command-status':
                     if (!isAll) parts.push(`--device=${targetDeviceObj.serial_number}`);
-                    if (pin) parts.push(`--pin=${pin}`);
+                    if (firstPin) parts.push(`--pin=${firstPin}`);
                     const statusFilter = document.getElementById('opt_status_filter')?.value;
                     if (statusFilter) parts.push(`--status=${statusFilter}`);
                     const limitVal = document.getElementById('opt_limit')?.value;
@@ -3693,28 +3755,39 @@
                     break;
 
                 case 'biometrics:delete-user':
-                case 'app:biometric-delete':
-                    parts.push(pin ? pin : '<PIN>');
+                    parts.push(commaPins ? commaPins : '<PIN>');
                     if (isAll) {
                         parts.push('--all-devices');
                     } else {
-                        if (cmd === 'app:biometric-delete' && targetDeviceObj.ip_address) {
-                            parts.push(`--ip=${targetDeviceObj.ip_address}`);
-                        } else {
-                            parts.push(targetDeviceObj.serial_number || `DEV_${targetDeviceObj.id}`);
-                        }
+                        parts.push(targetDeviceObj.serial_number || `DEV_${targetDeviceObj.id}`);
+                    }
+                    if (document.getElementById('opt_with_db')?.checked) parts.push('--with-db');
+                    break;
+
+                case 'app:biometric-delete':
+                    if (pins.length > 0) {
+                        pins.forEach(p => parts.push(p));
+                    } else {
+                        parts.push('<PIN>');
+                    }
+                    if (isAll) {
+                        parts.push('--all-devices');
+                    } else if (targetDeviceObj.ip_address) {
+                        parts.push(`--ip=${targetDeviceObj.ip_address}`);
+                    } else {
+                        parts.push(`--device_sn=${targetDeviceObj.serial_number || `DEV_${targetDeviceObj.id}`}`);
                     }
                     if (document.getElementById('opt_with_db')?.checked) parts.push('--with-db');
                     break;
 
                 case 'biometrics:delete-finger':
-                    parts.push(pin ? pin : '<PIN>');
+                    parts.push(firstPin ? firstPin : '<PIN>');
                     const fidVal = document.getElementById('opt_fid')?.value || '0';
                     parts.push(fidVal);
                     break;
 
                 case 'biometrics:import-from-logs':
-                    if (pin) parts.push(`--pin=${pin}`);
+                    if (firstPin) parts.push(`--pin=${firstPin}`);
                     if (document.getElementById('opt_sync_devices')?.checked) parts.push('--sync-devices');
                     break;
 
@@ -3738,7 +3811,7 @@
                         if (startDate) parts.push(`--start-date=${startDate}`);
                         if (endDate) parts.push(`--end-date=${endDate}`);
                     }
-                    if (pin) parts.push(`--pin=${pin}`);
+                    if (firstPin) parts.push(`--pin=${firstPin}`);
                     break;
 
                 case 'devices:clear-logs':
@@ -3770,22 +3843,81 @@
             return parts.join(' ');
         }
 
-        function updateCliPreview() {
+        function computeCliExecutionPlan() {
             const cmd = cmdSelect.value;
-            const pin = cmdRunner.selectedPin;
             const meta = (cmdRunner.manifest && cmdRunner.manifest[cmd]) ? cmdRunner.manifest[cmd] : null;
             const selectedDevices = Array.from(cmdRunner.selectedDeviceIds)
                 .map(id => (cmdRunner.devices || []).find(d => Number(d.id) === Number(id)))
                 .filter(Boolean);
+            const selectedPins = (meta && meta.pin_requirement === 'none') ? [] : getSelectedCmdPins();
 
-            if (!meta || meta.device_requirement === 'none' || selectedDevices.length === 0) {
-                cmdCliPreview.textContent = '$ ' + buildCliForTarget(cmd, null, pin);
-            } else if (selectedDevices.length === 1) {
-                cmdCliPreview.textContent = '$ ' + buildCliForTarget(cmd, selectedDevices[0], pin);
+            const executionDevices = (!meta || meta.device_requirement === 'none' || selectedDevices.length === 0)
+                ? [null]
+                : selectedDevices;
+
+            let pinBatches;
+            if (selectedPins.length === 0) {
+                pinBatches = [[]];
+            } else if (cmdRunner.nativeMultiPinCommands.has(cmd)) {
+                pinBatches = [selectedPins];
             } else {
-                const lines = selectedDevices.map(dev => '$ ' + buildCliForTarget(cmd, dev, pin));
-                cmdCliPreview.textContent = lines.join(' && ');
+                pinBatches = selectedPins.map(p => [p]);
             }
+
+            const commands = [];
+            executionDevices.forEach(dev => {
+                pinBatches.forEach(batch => {
+                    commands.push(buildCliForTarget(cmd, dev, batch));
+                });
+            });
+
+            return {
+                cmd,
+                meta,
+                selectedDevices,
+                selectedPins,
+                executionDevices,
+                commands,
+            };
+        }
+
+        function updateRunButtonLabel(plan = null) {
+            if (cmdRunner.isExecuting || !cmdExecuteText) return;
+            const p = plan || computeCliExecutionPlan();
+            const meta = p.meta;
+            const scopeBits = [];
+            if (meta && meta.device_requirement !== 'none' && p.selectedDevices.length > 1) {
+                scopeBits.push(`${p.selectedDevices.length} devices`);
+            }
+            if (meta && meta.pin_requirement !== 'none' && p.selectedPins.length > 1) {
+                scopeBits.push(`${p.selectedPins.length} users`);
+            }
+            cmdExecuteText.textContent = scopeBits.length > 0
+                ? `Run Command (${scopeBits.join(' • ')})`
+                : 'Run Command';
+        }
+
+        function updateCliPreview() {
+            const plan = computeCliExecutionPlan();
+            cmdCliPreview.textContent = '$ ' + plan.commands.join(' && ');
+
+            if (cmdRunCountBadge) {
+                const badges = [];
+                if (plan.commands.length > 1) {
+                    badges.push(`${plan.commands.length} runs`);
+                }
+                if (plan.selectedPins.length > 1) {
+                    badges.push(`${plan.selectedPins.length} users`);
+                }
+                if (badges.length > 0) {
+                    cmdRunCountBadge.textContent = badges.join(' • ');
+                    cmdRunCountBadge.classList.remove('hidden');
+                } else {
+                    cmdRunCountBadge.classList.add('hidden');
+                }
+            }
+
+            updateRunButtonLabel(plan);
         }
 
         // Copy CLI Command
@@ -3811,116 +3943,470 @@
             consoleTimestamp.textContent = 'Ready';
         });
 
-        // Employee Autocomplete Logic
-        cmdUserSearchInput.addEventListener('input', (e) => {
-            const query = e.target.value.trim();
-            clearTimeout(cmdRunner.debounceTimer);
+        // ==================== TARGET USER(S) MULTI-SELECT LOGIC ====================
 
-            if (!query) {
-                cmdUserDropdown.classList.add('hidden');
-                cmdUserDropdown.innerHTML = '';
+        // Parse 1 or more positive numeric PIN tokens only if every token in raw string is numeric
+        function parseNumericPinTokens(raw) {
+            const trimmed = (raw || '').trim();
+            if (!trimmed) return [];
+            const tokens = trimmed.split(/[\s,;]+/).filter(Boolean);
+            if (tokens.length === 0) return [];
+            const unique = [];
+            const seen = new Set();
+            for (const t of tokens) {
+                if (!/^\d+$/.test(t) || Number(t) <= 0) {
+                    return [];
+                }
+                const normalized = String(Number(t));
+                if (!seen.has(normalized)) {
+                    seen.add(normalized);
+                    unique.push(normalized);
+                }
+            }
+            return unique;
+        }
+
+        function setCmdUserDropdownOpen(isOpen) {
+            if (!cmdUserDropdown) return;
+            if (isOpen && typeof setCmdDeviceDropdownOpen === 'function') {
+                setCmdDeviceDropdownOpen(false);
+            }
+            cmdUserDropdown.classList.toggle('hidden', !isOpen);
+            if (cmdUserChevron) {
+                cmdUserChevron.classList.toggle('rotate-180', isOpen);
+            }
+            if (isOpen) {
+                if (!cmdRunner.userHasLoadedInitial) {
+                    fetchCmdEmployees(cmdRunner.userSearch || '');
+                } else {
+                    renderCmdUserCustomPinBox();
+                    renderCmdUserList();
+                }
+                if (cmdUserSearchInput) {
+                    setTimeout(() => cmdUserSearchInput.focus(), 30);
+                }
+            }
+        }
+
+        async function fetchCmdEmployees(query = '') {
+            const seq = ++cmdRunner.userSearchSeq;
+            const trimmed = (query || '').trim();
+            const numericTokens = parseNumericPinTokens(trimmed);
+            // If user entered multiple comma/space-separated PINs, query with the first PIN only or skip noisy search
+            const apiQuery = numericTokens.length > 1 ? '' : trimmed;
+
+            if (cmdUserSearchSpinner) cmdUserSearchSpinner.classList.remove('hidden');
+            if (cmdUserSearchClear) cmdUserSearchClear.classList.add('hidden');
+
+            try {
+                const res = await fetchJson(`/api/command-runner/employees?q=${encodeURIComponent(apiQuery)}&limit=30`);
+                if (seq !== cmdRunner.userSearchSeq) return; // stale response guard
+                if (res.ok && res.data && res.data.success) {
+                    cmdRunner.userResults = res.data.employees || [];
+                    cmdRunner.userTotal = Number(res.data.total ?? cmdRunner.userResults.length);
+                    cmdRunner.userHasLoadedInitial = true;
+                    renderCmdUserCustomPinBox();
+                    renderCmdUserList();
+                }
+            } catch (err) {
+                if (seq === cmdRunner.userSearchSeq) {
+                    console.error('Employee search error:', err);
+                }
+            } finally {
+                if (seq === cmdRunner.userSearchSeq) {
+                    if (cmdUserSearchSpinner) cmdUserSearchSpinner.classList.add('hidden');
+                    if (cmdUserSearchClear) {
+                        cmdUserSearchClear.classList.toggle('hidden', !(cmdRunner.userSearch || '').length);
+                    }
+                }
+            }
+        }
+
+        function addCmdUsers(usersToAdd) {
+            let addedCount = 0;
+            usersToAdd.forEach(u => {
+                const pinStr = String(u.pin || u.biometric_id || '').trim();
+                if (!pinStr || !/^\d+$/.test(pinStr)) return;
+                const existing = cmdRunner.selectedUsers.get(pinStr);
+                if (!existing) {
+                    cmdRunner.selectedUsers.set(pinStr, {
+                        pin: pinStr,
+                        name: u.name || `Manual PIN #${pinStr}`,
+                        isManual: Boolean(u.isManual),
+                        hrblizPin: u.hrblizPin || u.hrbliz_biometric_id || null,
+                    });
+                    addedCount++;
+                } else if (existing.isManual && !u.isManual && u.name) {
+                    // Upgrade manual entry with resolved employee name if later matched
+                    cmdRunner.selectedUsers.set(pinStr, {
+                        pin: pinStr,
+                        name: u.name,
+                        isManual: false,
+                        hrblizPin: u.hrblizPin || u.hrbliz_biometric_id || existing.hrblizPin,
+                    });
+                }
+            });
+            return addedCount;
+        }
+
+        function addCustomPinsFromQuery(rawText) {
+            const pins = parseNumericPinTokens(rawText);
+            if (pins.length === 0) return false;
+
+            const byPin = new Map();
+            (cmdRunner.userResults || []).forEach(emp => {
+                byPin.set(String(emp.biometric_id), emp);
+            });
+
+            const items = pins.map(pinStr => {
+                const match = byPin.get(pinStr);
+                if (match) {
+                    return {
+                        pin: pinStr,
+                        name: match.name,
+                        isManual: false,
+                        hrblizPin: match.hrbliz_biometric_id || null,
+                    };
+                }
+                return {
+                    pin: pinStr,
+                    name: `Manual PIN #${pinStr}`,
+                    isManual: true,
+                };
+            });
+
+            const added = addCmdUsers(items);
+            cmdRunner.userSearch = '';
+            if (cmdUserSearchInput) cmdUserSearchInput.value = '';
+            if (cmdUserSearchClear) cmdUserSearchClear.classList.add('hidden');
+            renderCmdUserCustomPinBox();
+            renderCmdUserList();
+            renderCmdUserSummaryAndChips();
+            updateCliPreview();
+
+            if (pins.length > 1) {
+                showToast(
+                    added > 0
+                        ? `Added ${added} target user PIN(s)`
+                        : 'All entered PIN(s) are already selected',
+                    added > 0 ? 'info' : 'warning',
+                    2200
+                );
+            }
+
+            // Refresh default list quietly so user can keep picking if desired
+            fetchCmdEmployees('');
+            return true;
+        }
+
+        function renderCmdUserCustomPinBox() {
+            if (!cmdUserCustomPinBox) return;
+            const tokens = parseNumericPinTokens(cmdRunner.userSearch);
+            if (tokens.length === 0) {
+                cmdUserCustomPinBox.innerHTML = '';
+                cmdUserCustomPinBox.classList.add('hidden');
                 return;
             }
 
-            cmdUserSearchSpinner.classList.remove('hidden');
+            const newTokens = tokens.filter(t => !cmdRunner.selectedUsers.has(t));
+            const previewList = tokens.slice(0, 6).join(', ') + (tokens.length > 6 ? `, +${tokens.length - 6} more` : '');
+            const allAlreadySelected = newTokens.length === 0;
 
-            cmdRunner.debounceTimer = setTimeout(async () => {
-                try {
-                    const res = await fetchJson(`/api/command-runner/employees?q=${encodeURIComponent(query)}`);
-                    if (res.ok && res.data) {
-                        renderEmployeeSuggestions(query, res.data.employees || []);
-                    }
-                } catch (err) {
-                    console.error('Employee autocomplete error:', err);
-                } finally {
-                    cmdUserSearchSpinner.classList.add('hidden');
-                }
-            }, 250);
-        });
-
-        // Allow pressing Enter in search box to use as raw PIN
-        cmdUserSearchInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                const val = cmdUserSearchInput.value.trim();
-                if (val && /^\d+$/.test(val)) {
-                    selectEmployeePin(val, `Manual Biometric PIN #${val}`);
-                }
-            }
-        });
-
-        function renderEmployeeSuggestions(query, employees) {
-            let html = '';
-
-            // Top item: manual PIN if numeric
-            if (/^\d+$/.test(query)) {
-                html += `
-                    <div class="p-2.5 themed-hover cursor-pointer flex items-center justify-between text-blue-600 dark:text-blue-400 transition-colors" data-pin="${query}" data-name="Manual PIN #${query}">
-                        <div class="flex items-center gap-2">
-                            <i class="fas fa-keyboard text-xs text-blue-500 dark:text-blue-400"></i>
-                            <span class="text-xs font-semibold">Use custom entered PIN: <strong class="font-mono underline">${escapeHtml(query)}</strong></span>
-                        </div>
-                        <span class="pill-amber text-[10px] px-2 py-0.5 rounded font-mono font-bold">PIN: ${escapeHtml(query)}</span>
+            cmdUserCustomPinBox.innerHTML = `
+                <button type="button" id="cmdUserAddCustomPinsBtn"
+                    class="w-full px-3 py-2 text-left themed-hover flex items-center justify-between gap-2 transition-colors cursor-pointer ${allAlreadySelected ? 'opacity-65' : ''}">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <i class="fas ${tokens.length > 1 ? 'fa-layer-group' : 'fa-keyboard'} text-xs text-blue-500 dark:text-blue-400 shrink-0"></i>
+                        <span class="text-xs font-semibold text-blue-600 dark:text-blue-400 truncate">
+                            ${allAlreadySelected
+                                ? `PIN(s) already selected: <span class="font-mono">${escapeHtml(previewList)}</span>`
+                                : (tokens.length > 1
+                                    ? `Add ${newTokens.length} custom PIN(s): <strong class="font-mono underline">${escapeHtml(previewList)}</strong>`
+                                    : `Add custom PIN: <strong class="font-mono underline">${escapeHtml(tokens[0])}</strong>`)}
+                        </span>
                     </div>
-                `;
-            }
+                    <span class="${allAlreadySelected ? 'pill-emerald' : 'pill-amber'} text-[10px] px-2 py-0.5 rounded font-mono font-bold shrink-0">
+                        ${allAlreadySelected ? 'Selected' : (tokens.length > 1 ? `+${newTokens.length} PINs` : 'Enter')}
+                    </span>
+                </button>
+            `;
+            cmdUserCustomPinBox.classList.remove('hidden');
 
-            if (employees.length > 0) {
-                employees.forEach(emp => {
-                    html += `
-                        <div class="p-2.5 themed-hover cursor-pointer flex items-center justify-between transition-colors themed-text-primary" data-pin="${emp.biometric_id}" data-name="${escapeHtml(emp.name)}">
-                            <div class="flex items-center gap-2.5 min-w-0">
-                                <div class="w-6 h-6 rounded-full pill-blue flex items-center justify-center text-[10px] shrink-0 font-bold">
-                                    <i class="fas fa-user text-[9px]"></i>
-                                </div>
-                                <div class="truncate text-xs font-semibold">${escapeHtml(emp.name)}</div>
-                            </div>
-                            <span class="pill-blue text-[10px] px-2 py-0.5 rounded font-mono font-bold shrink-0 ml-2">PIN: ${escapeHtml(emp.biometric_id)}</span>
-                        </div>
-                    `;
+            const addBtn = document.getElementById('cmdUserAddCustomPinsBtn');
+            if (addBtn) {
+                addBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    addCustomPinsFromQuery(cmdRunner.userSearch);
+                    if (cmdUserSearchInput) cmdUserSearchInput.focus();
                 });
-            } else if (!/^\d+$/.test(query)) {
-                html += `
-                    <div class="p-3 text-center text-xs themed-text-muted italic">
-                        No enrolled employee found matching "${escapeHtml(query)}". You can enter a numeric PIN directly.
-                    </div>
-                `;
+            }
+        }
+
+        function renderCmdUserList() {
+            if (!cmdUserList) return;
+            const employees = cmdRunner.userResults || [];
+            const q = (cmdRunner.userSearch || '').trim();
+
+            if (cmdUserResultMeta) {
+                if (employees.length === 0) {
+                    cmdUserResultMeta.textContent = q ? '0 matches' : 'No enrolled users';
+                } else if (cmdRunner.userTotal > employees.length) {
+                    cmdUserResultMeta.textContent = `Showing ${employees.length} of ${cmdRunner.userTotal.toLocaleString()}`;
+                } else {
+                    cmdUserResultMeta.textContent = `${employees.length} ${employees.length === 1 ? 'user' : 'users'}`;
+                }
             }
 
-            cmdUserDropdown.innerHTML = html;
-            cmdUserDropdown.classList.remove('hidden');
+            if (employees.length === 0) {
+                cmdUserList.innerHTML = `
+                    <div class="p-4 text-center text-xs themed-text-muted italic">
+                        ${q
+                            ? `No enrolled employee matching "${escapeHtml(q)}". You can enter numeric PIN(s) directly and press Enter.`
+                            : 'No enrolled employees found in biometrics table.'}
+                    </div>
+                `;
+                return;
+            }
 
-            cmdUserDropdown.querySelectorAll('[data-pin]').forEach(el => {
-                el.addEventListener('click', () => {
-                    selectEmployeePin(el.dataset.pin, el.dataset.name);
+            let html = '';
+            employees.forEach(emp => {
+                const pinStr = String(emp.biometric_id);
+                const checked = cmdRunner.selectedUsers.has(pinStr);
+                const hrblizTag = emp.hrbliz_biometric_id && String(emp.hrbliz_biometric_id) !== pinStr
+                    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold pill-indigo shrink-0">HRB: ${escapeHtml(emp.hrbliz_biometric_id)}</span>`
+                    : '';
+
+                html += `
+                    <label class="flex items-center gap-2.5 px-3 py-2 cursor-pointer themed-hover transition-colors ${checked ? 'bg-emerald-500/10' : ''}">
+                        <input type="checkbox" class="cmdUserCheckbox rounded border-slate-400 dark:border-slate-600 text-emerald-600 focus:ring-0 cursor-pointer shrink-0"
+                            data-pin="${escapeHtml(pinStr)}"
+                            data-name="${escapeHtml(emp.name)}"
+                            data-hrbliz="${escapeHtml(emp.hrbliz_biometric_id || '')}"
+                            ${checked ? 'checked' : ''}>
+                        <div class="w-6 h-6 rounded-full pill-emerald flex items-center justify-center text-[10px] shrink-0 font-bold">
+                            <i class="fas fa-user text-[9px]"></i>
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div class="text-xs font-bold themed-text-primary truncate">${escapeHtml(emp.name)}</div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            ${hrblizTag}
+                            <span class="pill-blue text-[10px] px-2 py-0.5 rounded font-mono font-bold">PIN: ${escapeHtml(pinStr)}</span>
+                        </div>
+                    </label>
+                `;
+            });
+
+            cmdUserList.innerHTML = html;
+            cmdUserList.querySelectorAll('.cmdUserCheckbox').forEach(cb => {
+                cb.addEventListener('change', (e) => {
+                    const pinStr = e.target.dataset.pin;
+                    if (e.target.checked) {
+                        cmdRunner.selectedUsers.set(pinStr, {
+                            pin: pinStr,
+                            name: e.target.dataset.name || `PIN #${pinStr}`,
+                            isManual: false,
+                            hrblizPin: e.target.dataset.hrbliz || null,
+                        });
+                    } else {
+                        cmdRunner.selectedUsers.delete(pinStr);
+                    }
+                    renderCmdUserCustomPinBox();
+                    renderCmdUserList();
+                    renderCmdUserSummaryAndChips();
+                    updateCliPreview();
                 });
             });
         }
 
-        function selectEmployeePin(pin, name) {
-            cmdRunner.selectedPin = pin;
-            cmdRunner.selectedEmployeeName = name;
-            cmdSelectedUserName.textContent = name;
-            cmdSelectedUserPin.textContent = pin;
-            cmdSelectedUserChip.classList.remove('hidden');
-            cmdUserSearchInput.value = '';
-            cmdUserDropdown.classList.add('hidden');
-            updateCliPreview();
+        function renderCmdUserSummaryAndChips() {
+            const cmd = cmdSelect ? cmdSelect.value : '';
+            const meta = (cmdRunner.manifest && cmdRunner.manifest[cmd]) ? cmdRunner.manifest[cmd] : null;
+            const isRequired = meta && meta.pin_requirement === 'required';
+            const selectedList = Array.from(cmdRunner.selectedUsers.values());
+
+            if (cmdUserClearBtn) {
+                cmdUserClearBtn.classList.toggle('opacity-40', selectedList.length === 0);
+                cmdUserClearBtn.classList.toggle('pointer-events-none', selectedList.length === 0);
+            }
+
+            if (selectedList.length === 0) {
+                if (cmdUserTriggerText) {
+                    cmdUserTriggerText.textContent = isRequired
+                        ? '👤 Select or enter target user(s) / PIN(s)...'
+                        : '👥 All Enrolled Users (Optional)';
+                }
+                if (cmdUserCountBadge) {
+                    cmdUserCountBadge.classList.add('hidden');
+                }
+                if (cmdUserChips) {
+                    cmdUserChips.innerHTML = '';
+                    cmdUserChips.classList.add('hidden');
+                }
+                return;
+            }
+
+            if (selectedList.length === 1) {
+                const u = selectedList[0];
+                if (cmdUserTriggerText) {
+                    cmdUserTriggerText.textContent = u.isManual
+                        ? `Manual PIN: ${u.pin}`
+                        : `${u.name} (PIN: ${u.pin})`;
+                }
+                if (cmdUserCountBadge) {
+                    cmdUserCountBadge.textContent = '1 Selected';
+                    cmdUserCountBadge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded pill-blue';
+                }
+            } else {
+                if (cmdUserTriggerText) {
+                    cmdUserTriggerText.textContent = `${selectedList.length} Users Selected`;
+                }
+                if (cmdUserCountBadge) {
+                    cmdUserCountBadge.textContent = `${selectedList.length} Selected`;
+                    cmdUserCountBadge.className = 'text-[10px] font-semibold px-2 py-0.5 rounded pill-indigo';
+                }
+            }
+
+            if (cmdUserChips) {
+                let chipsHtml = '';
+                selectedList.forEach(u => {
+                    const chipClass = u.isManual ? 'pill-amber' : 'pill-emerald';
+                    const tooltip = u.isManual
+                        ? `Manual Biometric PIN: ${u.pin}`
+                        : `${u.name} (Biometric PIN: ${u.pin})`;
+                    const labelHtml = u.isManual
+                        ? `<span class="font-mono" title="${escapeHtml(tooltip)}">PIN #${escapeHtml(u.pin)}</span>`
+                        : `<span class="truncate max-w-[155px]" title="${escapeHtml(tooltip)}">${escapeHtml(u.name)}</span>
+                           <span class="font-mono opacity-80 shrink-0">#${escapeHtml(u.pin)}</span>`;
+                    chipsHtml += `
+                        <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10px] font-semibold ${chipClass}">
+                            ${labelHtml}
+                            <button type="button" class="cmdRemoveUserChip hover:text-rose-500 cursor-pointer shrink-0" data-pin="${escapeHtml(u.pin)}" title="Remove user">
+                                <i class="fas fa-times text-[9px]"></i>
+                            </button>
+                        </span>
+                    `;
+                });
+                cmdUserChips.innerHTML = chipsHtml;
+                cmdUserChips.classList.remove('hidden');
+
+                cmdUserChips.querySelectorAll('.cmdRemoveUserChip').forEach(btn => {
+                    btn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        cmdRunner.selectedUsers.delete(String(btn.dataset.pin));
+                        renderCmdUserCustomPinBox();
+                        renderCmdUserList();
+                        renderCmdUserSummaryAndChips();
+                        updateCliPreview();
+                    });
+                });
+            }
         }
 
-        cmdClearUserBtn.addEventListener('click', () => {
-            cmdRunner.selectedPin = null;
-            cmdRunner.selectedEmployeeName = null;
-            cmdSelectedUserChip.classList.add('hidden');
-            cmdUserSearchInput.value = '';
-            cmdUserDropdown.classList.add('hidden');
-            updateCliPreview();
-        });
+        // Wire Target User(s) Multi-Select Events
+        if (cmdUserTrigger) {
+            cmdUserTrigger.addEventListener('click', () => {
+                const isHidden = cmdUserDropdown.classList.contains('hidden');
+                setCmdUserDropdownOpen(isHidden);
+            });
+        }
+
+        if (cmdUserSearchInput) {
+            cmdUserSearchInput.addEventListener('input', (e) => {
+                const rawVal = e.target.value;
+                cmdRunner.userSearch = rawVal;
+                clearTimeout(cmdRunner.debounceTimer);
+
+                if (cmdUserSearchClear) {
+                    cmdUserSearchClear.classList.toggle('hidden', !rawVal);
+                }
+
+                renderCmdUserCustomPinBox();
+
+                cmdRunner.debounceTimer = setTimeout(() => {
+                    fetchCmdEmployees(rawVal);
+                }, 220);
+            });
+
+            // Normalize multi-line pasted PIN lists (e.g. from Excel/Sheets) into comma-separated tokens
+            cmdUserSearchInput.addEventListener('paste', (e) => {
+                const pasted = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+                if (/[\r\n]/.test(pasted)) {
+                    const tokens = parseNumericPinTokens(pasted);
+                    if (tokens.length > 0) {
+                        e.preventDefault();
+                        const normalized = tokens.join(', ');
+                        cmdUserSearchInput.value = normalized;
+                        cmdRunner.userSearch = normalized;
+                        if (cmdUserSearchClear) cmdUserSearchClear.classList.remove('hidden');
+                        renderCmdUserCustomPinBox();
+                    }
+                }
+            });
+
+            // Press Enter to add single or bulk custom numeric PIN(s), or toggle sole matching employee
+            cmdUserSearchInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (!addCustomPinsFromQuery(cmdUserSearchInput.value) && (cmdRunner.userResults || []).length === 1) {
+                        const emp = cmdRunner.userResults[0];
+                        const pinStr = String(emp.biometric_id);
+                        if (cmdRunner.selectedUsers.has(pinStr)) {
+                            cmdRunner.selectedUsers.delete(pinStr);
+                        } else {
+                            cmdRunner.selectedUsers.set(pinStr, {
+                                pin: pinStr,
+                                name: emp.name,
+                                isManual: false,
+                                hrblizPin: emp.hrbliz_biometric_id || null,
+                            });
+                        }
+                        renderCmdUserList();
+                        renderCmdUserSummaryAndChips();
+                        updateCliPreview();
+                    }
+                }
+            });
+        }
+
+        if (cmdUserSearchClear) {
+            cmdUserSearchClear.addEventListener('click', (e) => {
+                e.stopPropagation();
+                cmdRunner.userSearch = '';
+                if (cmdUserSearchInput) cmdUserSearchInput.value = '';
+                cmdUserSearchClear.classList.add('hidden');
+                renderCmdUserCustomPinBox();
+                fetchCmdEmployees('');
+                if (cmdUserSearchInput) cmdUserSearchInput.focus();
+            });
+        }
+
+        if (cmdUserSelectVisibleBtn) {
+            cmdUserSelectVisibleBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                addCmdUsers(cmdRunner.userResults || []);
+                renderCmdUserCustomPinBox();
+                renderCmdUserList();
+                renderCmdUserSummaryAndChips();
+                updateCliPreview();
+            });
+        }
+
+        if (cmdUserClearBtn) {
+            cmdUserClearBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                cmdRunner.selectedUsers.clear();
+                renderCmdUserCustomPinBox();
+                renderCmdUserList();
+                renderCmdUserSummaryAndChips();
+                updateCliPreview();
+            });
+        }
 
         // Hide dropdowns on click outside
         document.addEventListener('click', (e) => {
-            if (cmdUserSearchWrapper && !cmdUserSearchWrapper.contains(e.target)) {
-                cmdUserDropdown.classList.add('hidden');
+            if (cmdPinGroup && !cmdPinGroup.contains(e.target)) {
+                setCmdUserDropdownOpen(false);
             }
             if (cmdDeviceGroup && !cmdDeviceGroup.contains(e.target)) {
                 setCmdDeviceDropdownOpen(false);
@@ -3931,13 +4417,16 @@
         cmdExecuteBtn.addEventListener('click', async () => {
             const cmd = cmdSelect.value;
             const meta = cmdRunner.manifest ? cmdRunner.manifest[cmd] : null;
+            const selectedPins = getSelectedCmdPins();
 
             // 1. PIN validation
-            if (meta && meta.pin_requirement === 'required' && !cmdRunner.selectedPin) {
-                showToast('Please select or enter an Employee Biometric PIN for this command.', 'warning');
-                cmdUserSearchInput.focus();
-                cmdUserSearchInput.classList.add('ring-2', 'ring-rose-500');
-                setTimeout(() => cmdUserSearchInput.classList.remove('ring-2', 'ring-rose-500'), 2500);
+            if (meta && meta.pin_requirement === 'required' && selectedPins.length === 0) {
+                showToast('Please select or enter at least one Employee Biometric PIN for this command.', 'warning');
+                setCmdUserDropdownOpen(true);
+                if (cmdUserTrigger) {
+                    cmdUserTrigger.classList.add('ring-2', 'ring-rose-500');
+                    setTimeout(() => cmdUserTrigger.classList.remove('ring-2', 'ring-rose-500'), 2500);
+                }
                 return;
             }
 
@@ -3949,6 +4438,10 @@
                 setTimeout(() => cmdDangerBox.classList.remove('animate-pulse'), 1500);
                 return;
             }
+
+            // Close any open picker dropdowns before running
+            setCmdDeviceDropdownOpen(false);
+            setCmdUserDropdownOpen(false);
 
             // Collect parameters
             const params = {};
@@ -4023,23 +4516,29 @@
             const nowTime = new Date().toLocaleTimeString();
             consoleTimestamp.textContent = `Started at ${nowTime}`;
 
+            const selectedIds = Array.from(cmdRunner.selectedDeviceIds);
+            const scopeSummary = [
+                selectedIds.length > 0 ? `${selectedIds.length} device(s)` : 'all active devices',
+                selectedPins.length > 0 ? `${selectedPins.length} target user(s)` : null,
+            ].filter(Boolean).join(' • ');
+
             const cliCommandText = cmdCliPreview.textContent.replace(/^\$\s*/, '');
             consoleOutputScreen.innerHTML = `
                 <div class="text-blue-400 font-bold border-b border-slate-800 pb-1.5">
                     <span class="text-slate-500">[${nowTime}]</span> $ ${escapeHtml(cliCommandText)}
                 </div>
                 <div class="text-slate-400 italic py-1 animate-pulse">
-                    Connecting to target terminal(s) & dispatching command...
+                    Dispatching command across ${escapeHtml(scopeSummary)}...
                 </div>
             `;
 
             try {
-                const selectedIds = Array.from(cmdRunner.selectedDeviceIds);
                 const payload = {
                     command: cmd,
                     device_target: selectedIds.length === 1 ? String(selectedIds[0]) : (selectedIds.length === 0 ? 'all' : 'multiple'),
                     device_targets: selectedIds.length > 0 ? selectedIds : ['all'],
-                    pin: cmdRunner.selectedPin,
+                    pin: selectedPins.length === 1 ? selectedPins[0] : (selectedPins.length > 1 ? selectedPins.join(',') : null),
+                    pins: selectedPins,
                     params: params,
                 };
 
@@ -4054,7 +4553,11 @@
                     consoleStatusBadge.textContent = 'Exit 0 (Success)';
                     consoleStatusBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold';
                     consolePulse.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
-                    showToast(`Command [${cmd}] finished successfully (${result.duration || '0s'})`, 'success');
+                    const metaSummary = [];
+                    if (result.devices_executed > 1) metaSummary.push(`${result.devices_executed} devices`);
+                    if (result.users_executed > 1) metaSummary.push(`${result.users_executed} users`);
+                    const suffix = metaSummary.length > 0 ? ` — ${metaSummary.join(', ')}` : '';
+                    showToast(`Command [${cmd}] finished successfully${suffix} (${result.duration || '0s'})`, 'success');
                 } else {
                     consoleStatusBadge.textContent = `Exit ${result.exit_code ?? 1} (Failed)`;
                     consoleStatusBadge.className = 'text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-bold';
@@ -4068,7 +4571,7 @@
                 // Render terminal output text
                 const formattedOutput = escapeHtml(result.output || result.message || '(No output returned)');
                 consoleOutputScreen.innerHTML = `
-                    <div class="text-blue-400 font-bold border-b border-slate-800 pb-1.5">
+                    <div class="text-blue-400 font-bold border-b border-slate-800 pb-1.5 whitespace-pre-wrap break-all">
                         <span class="text-slate-500">[${nowTime}]</span> $ ${escapeHtml(result.command || cliCommandText)}
                     </div>
                     <pre class="font-mono text-xs whitespace-pre overflow-x-auto text-slate-200 mt-2">${formattedOutput}</pre>
@@ -4090,7 +4593,7 @@
                 cmdRunner.isExecuting = false;
                 cmdExecuteBtn.disabled = false;
                 cmdExecuteIcon.className = 'fas fa-play';
-                cmdExecuteText.textContent = 'Run Command';
+                updateRunButtonLabel();
             }
         });
 
