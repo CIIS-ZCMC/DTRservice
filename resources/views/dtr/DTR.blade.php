@@ -434,18 +434,29 @@
                         $hasOb = count($dailyLog['has_ob'] ?? []) > 0;
                         $hasOt = count($dailyLog['has_ot'] ?? []) > 0;
                         $hasCto = count($dailyLog['has_cto'] ?? []) > 0;
-                        $hasApplication = $hasLeave || $hasOb || $hasOt || $hasCto;
+                        $hasAnyInternalApp = $hasLeave || $hasOb || $hasOt || $hasCto;
 
                         $secondOut = $dailyLog['second_outPrint'] ?? ($dailyLog['second_out'] ?? null);
 
                         $hasTimeEntries = $dailyLog['first_in'] || $dailyLog['second_in'] || $dailyLog['first_out'] || $secondOut;
 
                         $hasHoliday = count($dailyLog['has_holiday'] ?? []) > 0;
+                        $hasScheduleRow = count($dailyLog['has_schedule'] ?? []) > 0;
                         $statusLabel = $dailyLog['first_in'] ?? '';
                         $hasActualTime = $dailyLog['first_out'] || $dailyLog['second_in'] || $secondOut;
-                        $isStatusRow = !$hasApplication && !$hasActualTime && in_array(strtoupper($statusLabel), ['ABSENT', 'DAY OFF']);
-                        $isHolidayRow = !$hasApplication && $hasHoliday && !$hasActualTime && !count($dailyLog['has_schedule'] ?? []);
-                        $isHolidayWithTime = !$hasApplication && $hasHoliday && $hasActualTime && $dailyLog['first_out'] && !count($dailyLog['has_schedule'] ?? []);
+                        $hasMatchedScheduledLogs = $hasScheduleRow && (
+                            $hasActualTime
+                            || (!empty($statusLabel) && !in_array(strtoupper($statusLabel), ['LV', 'OB', 'OT', 'CTO', 'ABSENT', 'DAY OFF'], true))
+                        );
+
+                        // Match unified precedence: if scheduled with matched logs (or TA), show the logs; otherwise show the application.
+                        $hasApplication = $hasAnyInternalApp && !$hasMatchedScheduledLogs && empty($dailyLog['has_ta']);
+
+                        $extApp = $dailyLog['external_application'] ?? null;
+                        $hasExternalApp = !$hasApplication && !$hasActualTime && !empty($extApp) && !empty($extApp['print_label']) && ($statusLabel === $extApp['print_label']);
+                        $isStatusRow = !$hasApplication && !$hasExternalApp && !$hasActualTime && in_array(strtoupper($statusLabel), ['ABSENT', 'DAY OFF']);
+                        $isHolidayRow = !$hasApplication && !$hasExternalApp && $hasHoliday && !$hasActualTime && !$hasScheduleRow;
+                        $isHolidayWithTime = !$hasApplication && !$hasExternalApp && $hasHoliday && $hasActualTime && $dailyLog['first_out'] && !$hasScheduleRow;
 
                         $undertimeMinutes = $dailyLog['undertime'] ?? null;
                         if (!is_null($undertimeMinutes) && is_numeric($undertimeMinutes) && $undertimeMinutes > 0) {
@@ -477,6 +488,8 @@
                                 }
                             @endphp
                             <td colspan="6" style="text-align: center;"><span style="padding-right:60px !important">{{ $application }}</span></td>
+                        @elseif ($hasExternalApp)
+                            <td colspan="6" style="text-align: center;"><span style="padding-right:60px !important">{{ $extApp['print_label'] }}</span></td>
                         @elseif ($isHolidayWithTime)
                             @php
                                 $holidayDesc = $dailyLog['has_holiday'][0]['description'] ?? 'Holiday';

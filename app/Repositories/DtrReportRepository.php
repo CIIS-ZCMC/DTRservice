@@ -10,6 +10,7 @@ use App\Models\LeaveApplication;
 use App\Models\OfficialBusinessApplication;
 use App\Models\OfficialTimeApplication;
 use App\Models\CtoApplication;
+use App\Models\ExternalEmployeeApplication;
 use App\Models\TimeAdjustment;
 use App\Models\Holiday;
 use Illuminate\Support\Facades\DB;
@@ -391,6 +392,56 @@ class DtrReportRepository implements DtrReportRepositoryInterface
         }
 
         return $map;
+    }
+
+    /**
+     * Batch-fetch ExternalPortal Day Application marks for a date range, indexed by date.
+     * Strictly used for external employees (biometric_id >= 8000); never affects internal employees.
+     */
+    private function batchGetExternalApplications(?\App\Models\Biometrics $employeeModel, int $biometricId, string $dateFrom, string $dateTo): array
+    {
+        try {
+            if (!\Illuminate\Support\Facades\Schema::connection('external_db')->hasTable('external_employee_applications')) {
+                return [];
+            }
+
+            $externalEmployeeId = $employeeModel?->externalProfile?->id;
+
+            if (!$externalEmployeeId) {
+                $externalEmployeeId = \App\Models\ExternalEmployee::where('biometric_id', $biometricId)->value('id');
+            }
+
+            if (!$externalEmployeeId && \Illuminate\Support\Facades\Schema::connection('external_db')->hasTable('external_employees')) {
+                $externalEmployeeId = DB::connection('external_db')
+                    ->table('external_employees')
+                    ->where('biometric_id', $biometricId)
+                    ->value('id');
+            }
+
+            if (!$externalEmployeeId) {
+                return [];
+            }
+
+            $apps = ExternalEmployeeApplication::where('external_employee_id', $externalEmployeeId)
+                ->whereBetween('dtr_date', [$dateFrom, $dateTo])
+                ->get();
+
+            $map = [];
+            foreach ($apps as $app) {
+                $dateKey = substr((string) $app->dtr_date, 0, 10);
+                $map[$dateKey] = [
+                    'id' => $app->id,
+                    'application_type' => $app->application_type,
+                    'custom_label' => $app->custom_label,
+                    'print_label' => $app->print_label,
+                ];
+            }
+
+            return $map;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Failed loading external_employee_applications for PIN {$biometricId}: " . $e->getMessage());
+            return [];
+        }
     }
 
     /**
@@ -880,6 +931,11 @@ class DtrReportRepository implements DtrReportRepositoryInterface
             $employeeModel = $bioQuery->with('employeeProfile', 'externalProfile')->first();
         }
 
+        // Batch-fetch ExternalPortal Day Application marks (strictly for external employees)
+        $externalApplicationsMap = $isExternal
+            ? $this->batchGetExternalApplications($employeeModel, $biometricId, $dateFrom, $dateTo)
+            : [];
+
         for ($i = 0; $i < $recordCount; $i++) {
             $record = $records[$i];
             $deviceLogs = $record['device_logs'];
@@ -1074,6 +1130,8 @@ class DtrReportRepository implements DtrReportRepositoryInterface
             $hasScheduleData = $scheduleData !== null;
             $remarks = null;
 
+            $appliedExternalApp = null;
+
             // TA: if approved time adjustment exists, override time slots with TA values
             if ($applications['has_ta']) {
                 $ta = $applications['has_ta'];
@@ -1089,6 +1147,8 @@ class DtrReportRepository implements DtrReportRepositoryInterface
                 if (!empty($ta['second_out'])) {
                     $timeSlots['second_out'] = $this->formatTime($ta['second_out']);
                 }
+            } elseif ($hasEntries && $hasScheduleData) {
+                // Has schedule and matched logs — display actual time entries (both internal & external)
             } elseif (!empty($applications['has_leave'])) {
                 $leave = $applications['has_leave'][0];
                 $leaveType = $leave['leavetype'] ?? '';
@@ -1117,8 +1177,18 @@ class DtrReportRepository implements DtrReportRepositoryInterface
                 $timeSlots['second_out'] = null;
                 $remarks = 'CTO';
             } else {
-                if ($hasEntries && $hasScheduleData) {
-                    // Show actual time — first_in already set from matching
+                $externalApplication = $isExternal ? ($externalApplicationsMap[$date] ?? null) : null;
+
+                if (!empty($externalApplication)) {
+                    // ExternalPortal Day Application:
+                    // - No schedule (even if device logs exist) -> display application over logs
+                    // - Has schedule with no matched logs -> display application instead of ABSENT
+                    $appliedExternalApp = $externalApplication;
+                    $timeSlots['first_in'] = $externalApplication['print_label'];
+                    $timeSlots['first_out'] = null;
+                    $timeSlots['second_in'] = null;
+                    $timeSlots['second_out'] = null;
+                    $remarks = $externalApplication['print_label'];
                 } elseif ($hasScheduleData && !$hasEntries && !$isFuture) {
                     $timeSlots['first_in'] = 'ABSENT';
                 } elseif (!$hasScheduleData && $holiday) {
@@ -1170,6 +1240,7 @@ class DtrReportRepository implements DtrReportRepositoryInterface
                 'has_ot' => $applications['has_ot'],
                 'has_cto' => $applications['has_cto'],
                 'has_ta' => $applications['has_ta'],
+                'external_application' => $appliedExternalApp,
                 'has_schedule' => $hasSchedule,
                 'has_undertime' => [],
                 'has_holiday' => $holiday ? [$holiday] : [],
