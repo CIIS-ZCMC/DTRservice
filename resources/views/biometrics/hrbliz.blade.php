@@ -110,6 +110,10 @@
                     <i class="fa-solid fa-clock-rotate-left text-blue-400"></i>
                     <span class="hidden sm:inline">Logs</span>
                 </a>
+                <a href="/hrbliz-punch" class="text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 hover:bg-slate-800 text-slate-300 border-slate-700">
+                    <i class="fa-solid fa-paper-plane text-teal-400"></i>
+                    <span class="hidden sm:inline">UMIS → HRBLIZ</span>
+                </a>
 
                 <button id="themeToggle" class="w-9 h-9 rounded-lg border border-slate-700 flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 transition-colors" title="Toggle Dark/Light Mode">
                     <i class="fa-solid fa-sun text-sm dark:hidden"></i>

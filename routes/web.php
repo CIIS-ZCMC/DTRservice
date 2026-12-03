@@ -5,6 +5,7 @@ use App\Http\Controllers\CommandRunnerController;
 use App\Http\Controllers\DeviceController;
 use App\Http\Controllers\DeviceLogAlertController;
 use App\Http\Controllers\DeviceLogController;
+use App\Http\Controllers\HrblizPunchController;
 use App\Http\Controllers\LogViewerController;
 use Illuminate\Support\Facades\Route;
 
@@ -18,6 +19,13 @@ Route::get('/devices', [DeviceController::class, 'managementView'])->name('devic
 
 Route::get('/manual-punch', [DeviceLogController::class, 'manualPunchView'])->name('punches.manual');
 Route::get('/punches/employees', [DeviceLogController::class, 'searchEmployees'])->name('punches.employees');
+
+// Selective UMIS Logs -> HRBLIZ Server Punch Page
+Route::get('/hrbliz-punch', [HrblizPunchController::class, 'index'])->name('hrbliz.punch.index');
+Route::get('/hrbliz-punch/health', [HrblizPunchController::class, 'health'])->name('hrbliz.punch.health');
+Route::get('/hrbliz-punch/employees', [HrblizPunchController::class, 'searchEmployees'])->name('hrbliz.punch.employees');
+Route::match(['get', 'post'], '/hrbliz-punch/logs', [HrblizPunchController::class, 'fetchLogs'])->name('hrbliz.punch.logs');
+Route::post('/hrbliz-punch/push', [HrblizPunchController::class, 'pushLogs'])->name('hrbliz.punch.push');
 
 // HRBLIZ Biometrics Mapping & Verification (Temporary Tool)
 Route::get('/biometrics/hrbliz', [BiometricHrblizMappingController::class, 'index'])->name('biometrics.hrbliz');
