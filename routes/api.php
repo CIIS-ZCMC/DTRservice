@@ -3,6 +3,7 @@
 use App\Http\Controllers\BiometricsController;
 use App\Http\Controllers\CommandRunnerController;
 use App\Http\Controllers\DeviceController;
+use App\Http\Controllers\DeviceLogAlertController;
 use App\Http\Controllers\DeviceLogController;
 use App\Http\Controllers\DtrReportController;
 use App\Http\Controllers\TimeRecordController;
@@ -56,6 +57,7 @@ Route::middleware('dtr.token')->group(function () {
     Route::get('/dtr/report/{biometricId}/{year}/{month}', [DtrReportController::class, 'generate']);
     Route::get('/dtr/download/{biometricId}/{year}/{month}', [DtrReportController::class, 'download']);
     Route::get('/dtr/json/{biometricId}/{year}/{month}', [DtrReportController::class, 'json']);
+    Route::get('/dtr/print-logs', [DeviceLogAlertController::class, 'printDtrLogs']);
 });
 
 // DTR Self-service
