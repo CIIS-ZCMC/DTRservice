@@ -4,6 +4,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use App\Http\Middleware\EnsureDtrSessionUnlocked;
 use App\Http\Middleware\VerifyDtrToken;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -16,6 +17,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
             'dtr.token' => VerifyDtrToken::class,
+            'dtr.session' => EnsureDtrSessionUnlocked::class,
         ]);
 
          $middleware->preventRequestForgery(except: [
