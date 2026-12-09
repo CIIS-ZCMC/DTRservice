@@ -488,6 +488,11 @@
                     <i id="fullscreenIcon" class="fas fa-expand"></i>
                 </button>
 
+                <!-- Employees Biometric Directory -->
+                <a href="/biometrics" class="bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-700 hover:to-blue-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 shadow-xs transition-all" title="Manage Employee Biometrics & Remote Enrollment">
+                    <i class="fas fa-id-badge text-sky-200"></i> Employees Biometric
+                </a>
+
                 <!-- HRBLIZ Biometrics Mapping Tool -->
                 <a href="/biometrics/hrbliz" class="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 shadow-xs transition-all" title="Manage & Merge HRBLIZ Biometric IDs">
                     <i class="fas fa-fingerprint text-emerald-200"></i> HRBLIZ Mapping

@@ -5,6 +5,7 @@ use App\Http\Controllers\CommandRunnerController;
 use App\Http\Controllers\DeviceController;
 use App\Http\Controllers\DeviceLogAlertController;
 use App\Http\Controllers\DeviceLogController;
+use App\Http\Controllers\EmployeeBiometricController;
 use App\Http\Controllers\HrblizPunchController;
 use App\Http\Controllers\LogViewerController;
 use Illuminate\Support\Facades\Route;
@@ -15,6 +16,21 @@ Route::get('/', function () {
 
 // Device management web view
 Route::get('/devices', [DeviceController::class, 'managementView'])->name('devices.index');
+
+// Employee Biometrics Management (UMIS Bio Management parity)
+Route::prefix('biometrics')->name('biometrics.')->group(function () {
+    Route::get('/', [EmployeeBiometricController::class, 'index'])->name('index');
+    Route::get('/data', [EmployeeBiometricController::class, 'data'])->name('data');
+    Route::get('/record/{biometricId}', [EmployeeBiometricController::class, 'showRecord'])->whereNumber('biometricId')->name('record');
+    Route::post('/register', [EmployeeBiometricController::class, 'register'])->name('register');
+    Route::post('/start-enrollment', [EmployeeBiometricController::class, 'startRemoteEnrollment'])->name('start-enrollment');
+    Route::post('/push-registering', [EmployeeBiometricController::class, 'pushToRegisteringDevices'])->name('push-registering');
+    Route::post('/pull-registering', [EmployeeBiometricController::class, 'pullFromRegisteringDevices'])->name('pull-registering');
+    Route::post('/push-operating', [EmployeeBiometricController::class, 'pushToOperatingDevices'])->name('push-operating');
+    Route::post('/set-super-admin', [EmployeeBiometricController::class, 'setSuperAdmin'])->name('set-super-admin');
+    Route::post('/remove-users', [EmployeeBiometricController::class, 'removeUsersFromDevices'])->name('remove-users');
+    Route::post('/delete-finger', [EmployeeBiometricController::class, 'deleteFingerprintTemplate'])->name('delete-finger');
+});
 
 
 Route::get('/manual-punch', [DeviceLogController::class, 'manualPunchView'])->name('punches.manual');
