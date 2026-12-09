@@ -5,11 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Device Log Alert - DTR Service</title>
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script>
         (function() {
-            const theme = localStorage.getItem('alertTheme');
-            if (theme === 'dark') {
-                // dark is default via :root, no class needed
+            const params = new URLSearchParams(window.location.search);
+            const isEmbedded = params.get('embed') === '1' || window.self !== window.top;
+            if (isEmbedded) {
+                document.documentElement.classList.add('embedded');
+            }
+            const urlTheme = params.get('theme');
+            const savedTheme = localStorage.getItem('alertTheme');
+            const effectiveTheme = urlTheme || savedTheme || 'light';
+            if (effectiveTheme === 'dark') {
+                document.documentElement.classList.remove('light');
             } else {
                 document.documentElement.classList.add('light');
             }
@@ -139,14 +148,29 @@
 
         .themed-input::placeholder { color: var(--text-muted); }
         .themed-input option { background: var(--bg-panel); color: var(--text-primary); }
+
+        html.embedded .embed-hide-title {
+            display: none !important;
+        }
+        html.embedded header {
+            padding: 0.625rem 1rem;
+        }
+        html.embedded header .embed-header-row {
+            justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }
+        html.embedded main {
+            padding: 1rem;
+        }
     </style>
 </head>
 <body class="min-h-screen" style="background: var(--bg-body); color: var(--text-primary);">
     <!-- Header -->
     <header class="themed-bg themed-border border-b px-6 py-4">
         <div class="max-w-full mx-auto">
-            <div class="flex items-center justify-between">
-                <div class="flex items-center gap-4">
+            <div class="flex items-center justify-between embed-header-row">
+                <div class="flex items-center gap-4 embed-hide-title">
                     <div class="flex items-center gap-3">
                         <div class="w-10 h-10 bg-gradient-to-br from-orange-500 to-red-600 rounded-lg flex items-center justify-center">
                             <i class="fas fa-bell text-white text-lg"></i>
@@ -2341,6 +2365,21 @@
         }
 
         loadAdvDevices();
+
+        if (window.self !== window.top && window.parent) {
+            try {
+                window.parent.postMessage({ type: 'dtr:ready', page: 'logs-alert' }, '*');
+            } catch (_) {}
+
+            window.addEventListener('message', (event) => {
+                const msg = event.data;
+                if (!msg || typeof msg !== 'object') return;
+                if (msg.type === 'portal:refresh') {
+                    const scanBtnEl = document.getElementById('scanBtn');
+                    if (scanBtnEl) scanBtnEl.click();
+                }
+            });
+        }
     </script>
 </body>
 </html>

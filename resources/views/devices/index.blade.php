@@ -5,10 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Biometric Device Management - DTR Service</title>
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
     <script>
         (function() {
-            const theme = localStorage.getItem('alertTheme') || localStorage.getItem('deviceTheme');
-            if (theme === 'light') {
+            const params = new URLSearchParams(window.location.search);
+            const isEmbedded = params.get('embed') === '1' || window.self !== window.top;
+            if (isEmbedded) {
+                document.documentElement.classList.add('embedded');
+            }
+            const urlTheme = params.get('theme');
+            const savedTheme = localStorage.getItem('deviceTheme') || localStorage.getItem('alertTheme');
+            const effectiveTheme = urlTheme || savedTheme || (isEmbedded ? 'light' : 'dark');
+            if (effectiveTheme === 'light') {
                 document.documentElement.classList.add('light');
             } else {
                 document.documentElement.classList.remove('light');
@@ -423,6 +432,28 @@
         .pulse-offline {
             box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
         }
+
+        /* Embedded iframe optimizations (seamless portal integration) */
+        html.embedded body {
+            background: var(--bg-body);
+        }
+        html.embedded .embed-hide-title {
+            display: none !important;
+        }
+        html.embedded header.themed-header {
+            padding: 0.625rem 1rem;
+        }
+        html.embedded header.themed-header > div {
+            justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }
+        html.embedded main {
+            padding: 1rem;
+        }
+        html.embedded main > * + * {
+            margin-top: 1rem;
+        }
     </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -430,7 +461,7 @@
     <!-- Header -->
     <header class="themed-header border-b px-6 py-4 sticky top-0 z-30 shadow-xs backdrop-blur-md">
         <div class="max-w-full mx-auto flex items-center justify-between">
-            <div class="flex items-center gap-4">
+            <div class="flex items-center gap-4 embed-hide-title">
                 <div class="w-10 h-10 bg-gradient-to-br from-blue-600 to-indigo-700 rounded-xl flex items-center justify-center shadow-md shadow-blue-500/20 text-white">
                     <i class="fas fa-fingerprint text-xl"></i>
                 </div>
@@ -1721,8 +1752,27 @@
                 .replace(/'/g, '&#039;');
         }
 
-        // Fetch Devices from Server
+        let activeFetchController = null;
+        let lastFetchedAt = 0;
+        let hasNotifiedReady = false;
+        let portalVisible = true;
+
+        function notifyParent(payload) {
+            if (window.self !== window.top && window.parent) {
+                try {
+                    window.parent.postMessage(payload, '*');
+                } catch (_) {}
+            }
+        }
+
+        // Fetch Devices from Server (with AbortController to cancel stale rapid requests)
         async function fetchDevices() {
+            if (activeFetchController) {
+                activeFetchController.abort();
+            }
+            activeFetchController = new AbortController();
+            const currentController = activeFetchController;
+
             refreshIcon.classList.add('fa-spin');
             try {
                 const params = new URLSearchParams({
@@ -1738,25 +1788,38 @@
                     sort_dir: state.sortDir,
                 });
 
-                const res = await fetchJson(`/api/devices/paginated?${params.toString()}`);
+                const res = await fetchJson(`/api/devices/paginated?${params.toString()}`, {
+                    signal: currentController.signal,
+                });
                 const result = res.data || {};
 
                 if (result.success) {
                     state.devices = result.data || [];
                     state.meta = result.meta || state.meta;
                     state.stats = result.stats || state.stats;
+                    lastFetchedAt = Date.now();
 
                     renderStats();
                     renderTable();
                     renderPagination();
                     updateLastUpdated();
+
+                    if (!hasNotifiedReady) {
+                        hasNotifiedReady = true;
+                        notifyParent({ type: 'dtr:ready', page: 'devices', stats: state.stats });
+                    } else {
+                        notifyParent({ type: 'dtr:stats', page: 'devices', stats: state.stats });
+                    }
                 } else {
                     showToast(result.message || 'Failed to fetch device data', 'error');
                 }
             } catch (err) {
+                if (err && err.name === 'AbortError') return;
                 showToast('Network error while loading devices: ' + err.message, 'error');
             } finally {
-                refreshIcon.classList.remove('fa-spin');
+                if (activeFetchController === currentController) {
+                    refreshIcon.classList.remove('fa-spin');
+                }
             }
         }
 
@@ -4597,14 +4660,35 @@
             }
         });
 
-        // Auto Poll every 45 seconds to keep heartbeat live
+        // Visibility-aware auto polling (pauses when hidden or inactive portal tab)
+        const POLL_INTERVAL_MS = 45000;
         setInterval(() => {
-            fetchDevices();
-        }, 45000);
+            if (!document.hidden && portalVisible) {
+                fetchDevices();
+            }
+        }, POLL_INTERVAL_MS);
 
-        // Initial Load
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && portalVisible && Date.now() - lastFetchedAt > POLL_INTERVAL_MS) {
+                fetchDevices();
+            }
+        });
+
+        window.addEventListener('message', (event) => {
+            const msg = event.data;
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'portal:visibility') {
+                portalVisible = Boolean(msg.visible);
+                if (portalVisible && !document.hidden && Date.now() - lastFetchedAt > POLL_INTERVAL_MS) {
+                    fetchDevices();
+                }
+            } else if (msg.type === 'portal:refresh') {
+                fetchDevices();
+            }
+        });
+
+        // Initial Load (Command Runner manifest lazy-loads on demand when opened)
         fetchDevices();
-        initCommandRunner();
     </script>
 
 </body>

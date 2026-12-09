@@ -28,33 +28,83 @@ class DeviceController extends Controller
         $this->commandService = $commandService ?? app(DeviceCommandService::class);
     }
 
+    protected static ?bool $hasLastSeenColumnCache = null;
+
+    protected function hasLastSeenColumn(): bool
+    {
+        if (self::$hasLastSeenColumnCache === null) {
+            self::$hasLastSeenColumnCache = Schema::hasColumn('devices', 'last_seen_at');
+        }
+        return self::$hasLastSeenColumnCache;
+    }
+
+    /**
+     * Compute all device KPI stats in a single aggregate SQL query
+     */
+    protected function getDeviceStats(): array
+    {
+        $hasLastSeen = $this->hasLastSeenColumn();
+        $onlineThreshold = now()->subMinutes(2)->toDateTimeString();
+
+        $onlineExpr = $hasLastSeen
+            ? "SUM(CASE WHEN last_seen_at IS NOT NULL AND last_seen_at >= ? THEN 1 ELSE 0 END)"
+            : "0";
+
+        $bindings = $hasLastSeen ? [$onlineThreshold] : [];
+
+        $row = Devices::query()
+            ->selectRaw(
+                "COUNT(*) as total, " .
+                "{$onlineExpr} as online, " .
+                "SUM(CASE WHEN is_registration = 1 THEN 1 ELSE 0 END) as registering, " .
+                "SUM(CASE WHEN for_attendance = 1 THEN 1 ELSE 0 END) as attendance, " .
+                "SUM(CASE WHEN is_hrbliz = 1 THEN 1 ELSE 0 END) as hrbliz, " .
+                "SUM(CASE WHEN receiver_by_default = 1 OR (receiver_by_default IS NULL AND (is_hrbliz IS NULL OR is_hrbliz = 0)) THEN 1 ELSE 0 END) as receive_sync",
+                $bindings
+            )
+            ->first();
+
+        $total = (int) ($row->total ?? 0);
+        $online = (int) ($row->online ?? 0);
+        $offline = max(0, $total - $online);
+        $registering = (int) ($row->registering ?? 0);
+        $operating = max(0, $total - $registering);
+        $attendance = (int) ($row->attendance ?? 0);
+        $hrbliz = (int) ($row->hrbliz ?? 0);
+        $receiveSync = (int) ($row->receive_sync ?? 0);
+        $availabilityRate = $total > 0 ? round(($online / $total) * 100, 1) : 0;
+
+        return [
+            'total' => $total,
+            'online' => $online,
+            'offline' => $offline,
+            'registering' => $registering,
+            'operating' => $operating,
+            'attendance' => $attendance,
+            'hrbliz' => $hrbliz,
+            'receive_sync' => $receiveSync,
+            'availability_rate' => $availabilityRate,
+        ];
+    }
+
     /**
      * Render the Biometric Device Management web view
      */
     public function managementView()
     {
-        $hasLastSeen = Schema::hasColumn('devices', 'last_seen_at');
-        $totalDevices = Devices::count();
-        $onlineDevices = $hasLastSeen ? Devices::where('last_seen_at', '>=', now()->subMinutes(2))->count() : 0;
-        $offlineDevices = $totalDevices - $onlineDevices;
-        $registeringDevices = Devices::where('is_registration', 1)->count();
-        $operatingDevices = $totalDevices - $registeringDevices;
-        $attendanceDevices = Devices::where('for_attendance', 1)->count();
-        $hrblizDevices = Devices::where('is_hrbliz', 1)->count();
-        $receiveSyncDevices = Devices::query()->canReceiveSync()->count();
-        $availabilityRate = $totalDevices > 0 ? round(($onlineDevices / $totalDevices) * 100, 1) : 0;
+        $stats = $this->getDeviceStats();
 
-        return view('devices.index', compact(
-            'totalDevices',
-            'onlineDevices',
-            'offlineDevices',
-            'registeringDevices',
-            'operatingDevices',
-            'attendanceDevices',
-            'hrblizDevices',
-            'receiveSyncDevices',
-            'availabilityRate'
-        ));
+        return view('devices.index', [
+            'totalDevices' => $stats['total'],
+            'onlineDevices' => $stats['online'],
+            'offlineDevices' => $stats['offline'],
+            'registeringDevices' => $stats['registering'],
+            'operatingDevices' => $stats['operating'],
+            'attendanceDevices' => $stats['attendance'],
+            'hrblizDevices' => $stats['hrbliz'],
+            'receiveSyncDevices' => $stats['receive_sync'],
+            'availabilityRate' => $stats['availability_rate'],
+        ]);
     }
 
     /**
@@ -75,7 +125,7 @@ class DeviceController extends Controller
                 });
             }
 
-            $hasLastSeen = Schema::hasColumn('devices', 'last_seen_at');
+            $hasLastSeen = $this->hasLastSeenColumn();
 
             // Status filter
             $status = $request->input('status', 'all');
@@ -160,16 +210,8 @@ class DeviceController extends Controller
                 $query->orderBy('id', 'asc');
             }
 
-            // KPI Stats calculated across entire device inventory
-            $totalDevices = Devices::count();
-            $onlineDevices = $hasLastSeen ? Devices::where('last_seen_at', '>=', now()->subMinutes(2))->count() : 0;
-            $offlineDevices = $totalDevices - $onlineDevices;
-            $registeringDevices = Devices::where('is_registration', 1)->count();
-            $operatingDevices = $totalDevices - $registeringDevices;
-            $attendanceDevices = Devices::where('for_attendance', 1)->count();
-            $hrblizDevices = Devices::where('is_hrbliz', 1)->count();
-            $receiveSyncDevices = Devices::query()->canReceiveSync()->count();
-            $availabilityRate = $totalDevices > 0 ? round(($onlineDevices / $totalDevices) * 100, 1) : 0;
+            // KPI Stats calculated across entire device inventory in a single query
+            $stats = $this->getDeviceStats();
 
             $perPage = $request->input('per_page', 10);
             if ($perPage === 'all' || (int)$perPage <= 0 || (int)$perPage > 200) {
@@ -207,17 +249,7 @@ class DeviceController extends Controller
                 'success' => true,
                 'data' => $result['data'],
                 'meta' => $result['meta'],
-                'stats' => [
-                    'total' => $totalDevices,
-                    'online' => $onlineDevices,
-                    'offline' => $offlineDevices,
-                    'registering' => $registeringDevices,
-                    'operating' => $operatingDevices,
-                    'attendance' => $attendanceDevices,
-                    'hrbliz' => $hrblizDevices,
-                    'receive_sync' => $receiveSyncDevices,
-                    'availability_rate' => $availabilityRate,
-                ],
+                'stats' => $stats,
             ]);
         } catch (\Throwable $e) {
             return response()->json([
