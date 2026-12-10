@@ -100,6 +100,40 @@ class SyncMissingBiometricsToDevice extends Command
         $totalDevicesSkippedOffline = 0;
         $totalDevicesInspected = 0;
 
+        // Partition devices with valid IPs and fetch all live snapshots concurrently via curl_multi
+        $validDevices = [];
+        $deviceFilterPinsBySn = [];
+        foreach ($devices as $device) {
+            $sn = (string)$device->serial_number;
+            $ip = (string)($device->ip_address ?? '');
+
+            if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1') {
+                continue;
+            }
+
+            $validDevices[$sn] = $device;
+
+            $deviceFilterPins = [];
+            if (!empty($filterPins)) {
+                foreach ($users as $u) {
+                    $resolvedPin = $this->resolveTargetPin($device, $u);
+                    if ($resolvedPin !== null) {
+                        $deviceFilterPins[] = $resolvedPin;
+                    }
+                }
+                $deviceFilterPins = array_values(array_unique($deviceFilterPins));
+            }
+            $deviceFilterPinsBySn[$sn] = $deviceFilterPins;
+        }
+
+        if (count($validDevices) > 1) {
+            $this->line('Querying ' . count($validDevices) . ' device(s) concurrently via TAD/SOAP (curl_multi)...');
+        }
+
+        $snapshotsBySn = !empty($validDevices)
+            ? $this->fetchAllDeviceSnapshots(array_values($validDevices), $deviceFilterPinsBySn, $timeout)
+            : [];
+
         foreach ($devices as $device) {
             $sn = $device->serial_number;
             $devName = $device->device_name ?? $sn;
@@ -125,19 +159,7 @@ class SyncMissingBiometricsToDevice extends Command
                 continue;
             }
 
-            // Build per-device filter PINs (accounting for hrbliz_biometric_id if applicable)
-            $deviceFilterPins = [];
-            if (!empty($filterPins)) {
-                foreach ($users as $u) {
-                    $resolvedPin = $this->resolveTargetPin($device, $u);
-                    if ($resolvedPin !== null) {
-                        $deviceFilterPins[] = $resolvedPin;
-                    }
-                }
-                $deviceFilterPins = array_values(array_unique($deviceFilterPins));
-            }
-
-            $snapshot = $this->fetchDeviceSnapshot($device, $deviceFilterPins, $timeout);
+            $snapshot = $snapshotsBySn[$sn] ?? null;
 
             if ($snapshot === null) {
                 $this->warn("Skipping [{$devName}] ({$sn} @ {$ip}): Device is offline or unreachable via SOAP.");
@@ -388,6 +410,218 @@ class SyncMissingBiometricsToDevice extends Command
 
         $pin = (int)($user->biometric_id ?? 0);
         return $pin > 0 ? $pin : null;
+    }
+
+    /**
+     * Fetch live snapshots across multiple devices concurrently using curl_multi
+     * so --all-devices finishes well within HTTP/nginx gateway timeouts.
+     *
+     * @param array<int, Devices> $devices
+     * @param array<string, array<int, int>> $deviceFilterPinsBySn
+     * @return array<string, array{users: array<int, array<string, mixed>>, templates: array<int, array<int, string>>}|null>
+     */
+    protected function fetchAllDeviceSnapshots(array $devices, array $deviceFilterPinsBySn, int $timeout): array
+    {
+        // Respect subclass overrides of fetchDeviceSnapshot (e.g., in unit/feature tests)
+        $isOverridden = (new \ReflectionMethod($this, 'fetchDeviceSnapshot'))->getDeclaringClass()->getName() !== self::class;
+        if ($isOverridden || !function_exists('curl_multi_init')) {
+            $results = [];
+            foreach ($devices as $device) {
+                $sn = (string)$device->serial_number;
+                $results[$sn] = $this->fetchDeviceSnapshot($device, $deviceFilterPinsBySn[$sn] ?? [], $timeout);
+            }
+            return $results;
+        }
+
+        $connectTimeout = max(1, min($timeout, 2));
+        $userReadTimeout = max($timeout, 15);
+        $tplReadTimeout = max($timeout, 25);
+
+        $snapshots = [];
+        $internalMaps = [];
+        $onlineDevices = [];
+        $userRequests = [];
+
+        // Phase 1: Fetch user info from all devices concurrently
+        foreach ($devices as $device) {
+            $sn = (string)$device->serial_number;
+            $comKey = (int)($device->com_key ?? 0);
+            $filterPins = $deviceFilterPinsBySn[$sn] ?? [];
+            $useSinglePin = !empty($filterPins) && count($filterPins) <= 15;
+
+            if ($useSinglePin) {
+                foreach ($filterPins as $pin) {
+                    $xml = "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$pin}</PIN></Arg></GetUserInfo>";
+                    $userRequests["{$sn}|{$pin}"] = $this->buildSoapCurlRequest($device, $xml, $connectTimeout, $userReadTimeout);
+                }
+            } else {
+                $xml = "<GetAllUserInfo><ArgComKey>{$comKey}</ArgComKey></GetAllUserInfo>";
+                $userRequests[$sn] = $this->buildSoapCurlRequest($device, $xml, $connectTimeout, $userReadTimeout);
+            }
+        }
+
+        $userResponses = $this->executeCurlMulti($userRequests);
+
+        foreach ($devices as $device) {
+            $sn = (string)$device->serial_number;
+            $filterPins = $deviceFilterPinsBySn[$sn] ?? [];
+            $useSinglePin = !empty($filterPins) && count($filterPins) <= 15;
+
+            $users = [];
+            $internalToCanonical = [];
+            $hadAnyResponse = false;
+
+            if ($useSinglePin) {
+                foreach ($filterPins as $pin) {
+                    $body = $userResponses["{$sn}|{$pin}"]['body'] ?? '';
+                    if ($body !== '') {
+                        $hadAnyResponse = true;
+                        $this->parseUserInfoRows($body, $users, $internalToCanonical);
+                    }
+                }
+            } else {
+                $body = $userResponses[$sn]['body'] ?? '';
+                if ($body !== '') {
+                    $hadAnyResponse = true;
+                    $this->parseUserInfoRows($body, $users, $internalToCanonical);
+                }
+            }
+
+            if (!$hadAnyResponse) {
+                $snapshots[$sn] = null;
+                continue;
+            }
+
+            $onlineDevices[$sn] = $device;
+            $internalMaps[$sn] = $internalToCanonical;
+            $snapshots[$sn] = [
+                'users' => $users,
+                'templates' => [],
+            ];
+        }
+
+        if (empty($onlineDevices)) {
+            return $snapshots;
+        }
+
+        // Phase 2: Fetch fingerprint templates from all online devices concurrently
+        $tplRequests = [];
+        $tplRequestMeta = [];
+
+        foreach ($onlineDevices as $sn => $device) {
+            $comKey = (int)($device->com_key ?? 0);
+            $filterPins = $deviceFilterPinsBySn[$sn] ?? [];
+            $useSinglePin = !empty($filterPins) && count($filterPins) <= 15;
+
+            if ($useSinglePin) {
+                $users = $snapshots[$sn]['users'];
+                foreach ($filterPins as $pin) {
+                    $candidatePins = [$pin];
+                    if (isset($users[$pin]['pin1']) && (int)$users[$pin]['pin1'] > 0) {
+                        $candidatePins[] = (int)$users[$pin]['pin1'];
+                    }
+                    if (isset($users[$pin]['pin2']) && (int)$users[$pin]['pin2'] > 0) {
+                        $candidatePins[] = (int)$users[$pin]['pin2'];
+                    }
+                    $candidatePins = array_values(array_unique($candidatePins));
+
+                    foreach ($candidatePins as $qPin) {
+                        $reqKey = "{$sn}|{$pin}|{$qPin}";
+                        $xml = "<GetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$qPin}</PIN></Arg></GetUserTemplate>";
+                        $tplRequests[$reqKey] = $this->buildSoapCurlRequest($device, $xml, $connectTimeout, $tplReadTimeout);
+                        $tplRequestMeta[$reqKey] = ['sn' => $sn, 'forced_pin' => $pin];
+                    }
+                }
+            } else {
+                $xml = "<GetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>All</PIN></Arg></GetUserTemplate>";
+                $tplRequests[$sn] = $this->buildSoapCurlRequest($device, $xml, $connectTimeout, $tplReadTimeout);
+                $tplRequestMeta[$sn] = ['sn' => $sn, 'forced_pin' => null];
+            }
+        }
+
+        $tplResponses = !empty($tplRequests) ? $this->executeCurlMulti($tplRequests) : [];
+
+        foreach ($tplResponses as $reqKey => $res) {
+            $body = $res['body'] ?? '';
+            if ($body === '') {
+                continue;
+            }
+            $meta = $tplRequestMeta[$reqKey];
+            $sn = $meta['sn'];
+            $this->parseTemplateRows($body, $snapshots[$sn]['templates'], $internalMaps[$sn], $meta['forced_pin']);
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * Build a raw SOAP HTTP POST request descriptor for curl_multi.
+     */
+    protected function buildSoapCurlRequest(Devices $device, string $xmlBody, int $connectTimeout, int $readTimeout): array
+    {
+        $ip = (string)($device->ip_address ?? '0.0.0.0');
+        $soapPort = (int)($device->soap_port ?: 80);
+        $payload = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+            . trim(str_replace(["\n", "\r"], '', $xmlBody));
+
+        return [
+            'url' => "http://{$ip}:{$soapPort}/iWsService",
+            'body' => $payload,
+            'headers' => [
+                'Content-Type: text/xml; charset=utf-8',
+                'SOAPAction: ""',
+            ],
+            'connect_timeout' => $connectTimeout,
+            'timeout' => $readTimeout,
+        ];
+    }
+
+    /**
+     * Execute multiple SOAP HTTP requests concurrently via curl_multi.
+     *
+     * @param array<string, array<string, mixed>> $requests
+     * @return array<string, array{body: string, error: string}>
+     */
+    protected function executeCurlMulti(array $requests): array
+    {
+        $mh = curl_multi_init();
+        $handles = [];
+        $results = [];
+
+        foreach ($requests as $key => $req) {
+            $ch = curl_init($req['url']);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $req['body'],
+                CURLOPT_HTTPHEADER => $req['headers'],
+                CURLOPT_CONNECTTIMEOUT => max(1, (int)($req['connect_timeout'] ?? 2)),
+                CURLOPT_TIMEOUT => max(1, (int)($req['timeout'] ?? 15)),
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $handles[$key] = $ch;
+        }
+
+        do {
+            $status = curl_multi_exec($mh, $active);
+            if ($active && curl_multi_select($mh, 0.2) === -1) {
+                usleep(10000);
+            }
+        } while ($active && $status === CURLM_OK);
+
+        foreach ($handles as $key => $ch) {
+            $body = curl_multi_getcontent($ch);
+            $err = curl_error($ch);
+            $results[$key] = [
+                'body' => is_string($body) ? $body : '',
+                'error' => $err,
+            ];
+            curl_multi_remove_handle($mh, $ch);
+            curl_close($ch);
+        }
+
+        curl_multi_close($mh);
+        return $results;
     }
 
     /**
