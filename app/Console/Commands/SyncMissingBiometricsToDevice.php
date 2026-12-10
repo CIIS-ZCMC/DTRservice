@@ -510,15 +510,17 @@ class SyncMissingBiometricsToDevice extends Command
             $rawPri = (int)$this->extractXmlTag($rowXml, 'Privilege');
             $normalizedPri = ($rawPri === 1 || $rawPri === 14) ? 14 : 0;
 
+            $rawName = html_entity_decode(trim($this->extractXmlTag($rowXml, 'Name')), ENT_QUOTES | ENT_XML1, 'UTF-8');
+
             $record = [
                 'pin1' => $pin1,
                 'pin2' => $pin2,
-                'name' => html_entity_decode(trim($this->extractXmlTag($rowXml, 'Name')), ENT_QUOTES | ENT_XML1, 'UTF-8'),
+                'name' => $this->sanitizeUtf8($rawName),
                 'privilege' => $normalizedPri,
-                'group' => trim($this->extractXmlTag($rowXml, 'Group')),
-                'tz1' => trim($this->extractXmlTag($rowXml, 'TZ1')),
-                'tz2' => trim($this->extractXmlTag($rowXml, 'TZ2')),
-                'tz3' => trim($this->extractXmlTag($rowXml, 'TZ3')),
+                'group' => $this->sanitizeUtf8(trim($this->extractXmlTag($rowXml, 'Group'))),
+                'tz1' => $this->sanitizeUtf8(trim($this->extractXmlTag($rowXml, 'TZ1'))),
+                'tz2' => $this->sanitizeUtf8(trim($this->extractXmlTag($rowXml, 'TZ2'))),
+                'tz3' => $this->sanitizeUtf8(trim($this->extractXmlTag($rowXml, 'TZ3'))),
             ];
 
             $users[$canonicalPin] = $record;
@@ -584,6 +586,30 @@ class SyncMissingBiometricsToDevice extends Command
     }
 
     /**
+     * Ensure any string read from ZKTeco SOAP/firmware or DB is valid UTF-8
+     * (converts legacy Windows-1252/Latin-1 bytes like Ñ and strips NUL/broken trailing bytes).
+     */
+    protected function sanitizeUtf8(string $value): string
+    {
+        $value = str_replace("\0", '', $value);
+
+        if ($value === '') {
+            return '';
+        }
+
+        if (!mb_check_encoding($value, 'UTF-8')) {
+            $converted = @mb_convert_encoding($value, 'UTF-8', 'Windows-1252');
+            if (is_string($converted) && mb_check_encoding($converted, 'UTF-8')) {
+                $value = $converted;
+            } else {
+                $value = mb_scrub($value, 'UTF-8');
+            }
+        }
+
+        return trim($value);
+    }
+
+    /**
      * Normalize template string for reliable content comparison.
      */
     protected function normalizeTemplate(?string $template): string
@@ -616,7 +642,7 @@ class SyncMissingBiometricsToDevice extends Command
             return null;
         }
 
-        $expectedName = trim((string)($user->name ?? 'Unknown'));
+        $expectedName = $this->sanitizeUtf8((string)($user->name ?? 'Unknown'));
         if ($expectedName === '') {
             $expectedName = 'Unknown';
         }

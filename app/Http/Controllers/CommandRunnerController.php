@@ -516,18 +516,23 @@ class CommandRunnerController extends Controller
 
             $duration = round(microtime(true) - $startTime, 2);
 
+            $combinedOutput = implode("\n\n", $outputChunks);
+            if (!mb_check_encoding($combinedOutput, 'UTF-8')) {
+                $combinedOutput = mb_scrub($combinedOutput, 'UTF-8');
+            }
+
             return response()->json([
                 'success' => $overallExitCode === 0,
                 'exit_code' => $overallExitCode,
                 'command' => implode("\n", $cliStrings),
-                'output' => implode("\n\n", $outputChunks),
+                'output' => $combinedOutput,
                 'duration' => "{$duration}s",
                 'duration_ms' => (int)($duration * 1000),
                 'executed_at' => now()->toDateTimeString(),
                 'devices_executed' => count($executionDevices) > 1 ? count($executionDevices) : ($executionDevices[0] ? 1 : null),
                 'users_executed' => !empty($targetPins) ? count($targetPins) : null,
                 'runs_executed' => $totalJobs,
-            ]);
+            ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\InvalidArgumentException $e) {
             return response()->json([
                 'success' => false,

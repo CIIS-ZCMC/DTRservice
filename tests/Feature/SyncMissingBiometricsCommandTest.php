@@ -385,3 +385,58 @@ test('CommandRunnerController exposes biometrics:sync-missing in manifest and ex
     expect($run->json('command'))->toContain('biometrics:sync-missing RUN_SN_001 --pin=5001 --dry-run --table');
     expect($run->json('output'))->toContain('DRY-RUN MODE');
 });
+
+test('handles malformed non-UTF-8 device names cleanly without breaking JSON response', function () {
+    $device = Devices::create([
+        'device_name' => 'Legacy Encoding Terminal',
+        'serial_number' => 'UTF8_SN_001',
+        'ip_address' => '192.168.10.90',
+        'is_active' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 6001,
+        'name' => 'PEÑA, JUAN',
+        'privilege' => 0,
+        'biometric' => json_encode([
+            ['Finger_ID' => '0', 'Size' => '100', 'Valid' => '1', 'Template' => 'TPL_6001_0'],
+        ]),
+    ]);
+
+    // Raw Windows-1252 byte 0xD1 (Ñ) + truncated multi-byte sequence 0xC3 in device snapshot
+    FakeSyncMissingBiometricsCommand::$snapshotsBySn['UTF8_SN_001'] = [
+        'users' => [
+            6001 => [
+                'pin1' => 1,
+                'pin2' => 6001,
+                'name' => "PE\xD1A, JUA\xC3",
+                'privilege' => 0,
+                'group' => '1',
+                'tz1' => '1',
+                'tz2' => '0',
+                'tz3' => '0',
+            ],
+        ],
+        'templates' => [
+            6001 => [0 => 'TPL_6001_0'],
+        ],
+    ];
+
+    app(DeviceCommandService::class)->clearCommands();
+
+    $run = $this->postJson('/api/command-runner/run', [
+        'command' => 'biometrics:sync-missing',
+        'device_target' => $device->id,
+        'params' => [
+            'dry_run' => true,
+            'no_clean' => true,
+            'table' => true,
+        ],
+    ]);
+
+    $run->assertStatus(200)
+        ->assertJson(['success' => true]);
+
+    expect($run->json('output'))->toContain('6001');
+});
