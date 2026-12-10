@@ -1838,6 +1838,7 @@
                     body: JSON.stringify({
                         biometricIDs: [state.enrollEmployee.biometric_id],
                         deviceName: state.enrollDevice,
+                        finger_id: state.enrollFingerId,
                     }),
                 });
 

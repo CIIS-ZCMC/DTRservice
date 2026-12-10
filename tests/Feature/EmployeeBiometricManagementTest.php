@@ -291,3 +291,32 @@ test('hrbliz_biometric_id can be set on register, returned in data, modified, an
 
     expect(Biometrics::where('biometric_id', 888)->value('hrbliz_biometric_id'))->toBeNull();
 });
+
+test('pull-registering succeeds cleanly when finger is already synced via ADMS without 500 timeout', function () {
+    Devices::create([
+        'device_name' => 'REG-TERMINAL-1',
+        'serial_number' => 'SN_REG_001',
+        'ip_address' => '192.168.1.50',
+        'is_active' => 1,
+        'is_registration' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 493,
+        'name' => 'CaimorActive, Reenjay',
+        'privilege' => 0,
+        'biometric' => json_encode([
+            ['Finger_ID' => '6', 'Size' => '512', 'Valid' => '1', 'Template' => 'ADMS_SYNCED_TEMPLATE'],
+        ]),
+    ]);
+
+    $this->postJson('/biometrics/pull-registering', [
+        'biometricIDs' => [493],
+        'deviceName' => 'REG-TERMINAL-1',
+        'finger_id' => 6,
+    ])
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('stats.successful_fetches', 1);
+});

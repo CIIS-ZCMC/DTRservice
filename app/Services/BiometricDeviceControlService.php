@@ -33,7 +33,7 @@ class BiometricDeviceControlService
         }
 
         $ip = is_array($device) ? (string) ($device['ip_address'] ?? '') : (string) ($device->ip_address ?? '');
-        if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1') {
+        if (empty($ip) || $ip === '0.0.0.0' || $ip === '127.0.0.1' || !class_exists(\SoapClient::class)) {
             return false;
         }
 
@@ -74,7 +74,7 @@ class BiometricDeviceControlService
         $soapPort = (int) (is_array($device) ? ($device['soap_port'] ?? 80) : ($device->soap_port ?? 80));
         $devPriv = ($privilege === 1 || $privilege === 14) ? 14 : 0;
 
-        if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1') {
+        if (empty($ip) || $ip === '0.0.0.0' || $ip === '127.0.0.1' || !class_exists(\SoapClient::class)) {
             return false;
         }
 
@@ -185,144 +185,140 @@ class BiometricDeviceControlService
     }
 
     /**
-     * Pull fingerprint templates for a biometric_id from a device via TAD-PHP + SOAP fallback
-     * and merge them into the biometrics table.
+     * Pull fingerprint templates for a biometric_id from a device via fast single-call SOAP
+     * + TAD-PHP fallback, and merge them into the biometrics table.
      */
     public function pullUserTemplatesFromDevice(Devices $device, int $biometricId): bool
     {
-        $tad = $this->connectTad($device);
         $pulledTemplates = [];
         $candidatePins = [$biometricId];
         $deviceIsAdmin = false;
 
-        if ($tad) {
-            try {
-                // 1. Resolve candidate PINs (PIN vs PIN2) & privilege
-                try {
-                    $userInfoRes = $tad->get_user_info(['pin' => (string) $biometricId]);
-                    if (is_object($userInfoRes) && method_exists($userInfoRes, 'to_array')) {
-                        $uArr = $userInfoRes->to_array();
-                        if (!empty($uArr['Row'])) {
-                            $uRow = isset($uArr['Row'][0]) ? $uArr['Row'][0] : $uArr['Row'];
-                            $devPin1 = isset($uRow['PIN']) ? (int) $uRow['PIN'] : null;
-                            $devPin2 = isset($uRow['PIN2']) ? (int) $uRow['PIN2'] : null;
-                            $candidatePins = array_values(array_unique(array_filter([$biometricId, $devPin1, $devPin2])));
-                            $devPri = (string) ($uRow['Privilege'] ?? '0');
-                            if ($devPri === '14' || $devPri === '1') {
-                                $deviceIsAdmin = true;
-                            }
-                        }
-                    } else {
-                        $uXml = @simplexml_load_string((string) $userInfoRes);
-                        if ($uXml && isset($uXml->Row)) {
-                            foreach ($uXml->Row as $r) {
-                                $devPin1 = isset($r->PIN) ? (int) $r->PIN : null;
-                                $devPin2 = isset($r->PIN2) ? (int) $r->PIN2 : null;
-                                $candidatePins = array_values(array_unique(array_filter([$biometricId, $devPin1, $devPin2])));
-                                $devPri = (string) ($r->Privilege ?? '0');
-                                if ($devPri === '14' || $devPri === '1') {
-                                    $deviceIsAdmin = true;
-                                }
-                            }
-                        }
-                    }
-                } catch (\Throwable) {
-                }
-
-                // 2. Query all 10 finger slots (0-9) via TAD
-                foreach ($candidatePins as $cPin) {
-                    for ($fid = 0; $fid <= 9; $fid++) {
-                        try {
-                            $userTemp = $tad->get_user_template(['pin' => $cPin, 'finger_id' => $fid]);
-
-                            if (is_object($userTemp) && method_exists($userTemp, 'to_array')) {
-                                $tArr = $userTemp->to_array();
-                                if (!empty($tArr['Row'])) {
-                                    $rows = isset($tArr['Row'][0]) ? $tArr['Row'] : [$tArr['Row']];
-                                    foreach ($rows as $r) {
-                                        $template = $r['Template'] ?? $r['TMP'] ?? null;
-                                        if (!empty($template)) {
-                                            $actualFid = (string) ($r['FingerID'] ?? $r['Finger_ID'] ?? $r['FID'] ?? $fid);
-                                            $pulledTemplates[$actualFid] = [
-                                                'Finger_ID' => $actualFid,
-                                                'Size' => (string) ($r['Size'] ?? strlen($template)),
-                                                'Valid' => (string) ($r['Valid'] ?? '1'),
-                                                'Template' => (string) $template,
-                                            ];
-                                        }
-                                    }
-                                    continue;
-                                }
-                            }
-
-                            $utemp = @simplexml_load_string((string) $userTemp);
-                            if ($utemp && isset($utemp->Row)) {
-                                foreach ($utemp->Row as $userCred) {
-                                    $template = (string) ($userCred->Template ?? $userCred->TMP ?? '');
-                                    if ($template !== '') {
-                                        $actualFid = (string) ($userCred->FingerID ?? $userCred->Finger_ID ?? $fid);
-                                        $pulledTemplates[$actualFid] = [
-                                            'Finger_ID' => $actualFid,
-                                            'Size' => (string) ($userCred->Size ?? strlen($template)),
-                                            'Valid' => (string) ($userCred->Valid ?? '1'),
-                                            'Template' => $template,
-                                        ];
-                                    }
-                                }
-                            }
-                        } catch (\Throwable) {
-                        }
-                    }
-
-                    if (!empty($pulledTemplates)) {
-                        break;
-                    }
-                }
-            } catch (\Throwable $e) {
-                Log::channel('device_logs')->warning("BiometricDeviceControlService::pullUserTemplatesFromDevice TAD error: {$e->getMessage()}");
-            }
-        }
-
-        // 3. Raw SOAP /iWsService GetUserTemplate fallback
-        if (empty($pulledTemplates) && !app()->runningUnitTests()) {
+        // 1. Fast single-request raw SOAP /iWsService GetUserTemplate (fetches all 10 fingers in 1 call)
+        if (!app()->runningUnitTests() && class_exists(\SoapClient::class)) {
             $ip = (string) ($device->ip_address ?? '');
             $comKey = (int) ($device->com_key ?? 0);
             $soapPort = (int) ($device->soap_port ?: 80);
 
             if ($ip !== '' && $ip !== '0.0.0.0' && $ip !== '127.0.0.1') {
-                foreach ($candidatePins as $cPin) {
+                try {
+                    $soapClient = new \SoapClient(null, [
+                        'location' => "http://{$ip}:{$soapPort}/iWsService",
+                        'uri' => 'http://www.zksoftware/Service/message/',
+                        'connection_timeout' => 2,
+                        'exceptions' => true,
+                    ]);
+
+                    $xml = "<GetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$biometricId}</PIN></Arg></GetUserTemplate>";
+                    $resp = $soapClient->__doRequest($xml, "http://{$ip}:{$soapPort}/iWsService", '', SOAP_1_1);
+
+                    if (!empty($resp) && preg_match_all('/<FingerID>(\d+)<\/FingerID>.*?<(?:Size>(\d+)<\/Size>.*?)?<(?:Template|TMP)>(.*?)<\/(?:Template|TMP)>/s', $resp, $matches, PREG_SET_ORDER)) {
+                        foreach ($matches as $m) {
+                            $actualFid = (string) $m[1];
+                            $template = trim($m[3]);
+                            if ($template !== '') {
+                                $size = !empty($m[2]) ? (string) $m[2] : (string) strlen($template);
+                                $pulledTemplates[$actualFid] = [
+                                    'Finger_ID' => $actualFid,
+                                    'Size' => $size,
+                                    'Valid' => '1',
+                                    'Template' => $template,
+                                ];
+                            }
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::channel('device_logs')->debug("BiometricDeviceControlService::pullUserTemplatesFromDevice fast SOAP skipped for {$ip}: {$e->getMessage()}");
+                }
+            }
+        }
+
+        // 2. Fallback to TAD-PHP (resolves PIN/PIN2 mismatch + privilege + per-finger query)
+        if (empty($pulledTemplates)) {
+            $tad = $this->connectTad($device);
+            if ($tad) {
+                try {
                     try {
-                        $soapClient = new \SoapClient(null, [
-                            'location' => "http://{$ip}:{$soapPort}/iWsService",
-                            'uri' => 'http://www.zksoftware/Service/message/',
-                            'connection_timeout' => 2,
-                            'exceptions' => true,
-                        ]);
-
-                        $xml = "<GetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$cPin}</PIN></Arg></GetUserTemplate>";
-                        $resp = $soapClient->__doRequest($xml, "http://{$ip}:{$soapPort}/iWsService", '', SOAP_1_1);
-
-                        if (!empty($resp) && preg_match_all('/<FingerID>(\d+)<\/FingerID>.*?<(?:Size>(\d+)<\/Size>.*?)?<(?:Template|TMP)>(.*?)<\/(?:Template|TMP)>/s', $resp, $matches, PREG_SET_ORDER)) {
-                            foreach ($matches as $m) {
-                                $actualFid = (string) $m[1];
-                                $template = trim($m[3]);
-                                if ($template !== '') {
-                                    $size = !empty($m[2]) ? (string) $m[2] : (string) strlen($template);
-                                    $pulledTemplates[$actualFid] = [
-                                        'Finger_ID' => $actualFid,
-                                        'Size' => $size,
-                                        'Valid' => '1',
-                                        'Template' => $template,
-                                    ];
+                        $userInfoRes = $tad->get_user_info(['pin' => (string) $biometricId]);
+                        if (is_object($userInfoRes) && method_exists($userInfoRes, 'to_array')) {
+                            $uArr = $userInfoRes->to_array();
+                            if (!empty($uArr['Row'])) {
+                                $uRow = isset($uArr['Row'][0]) ? $uArr['Row'][0] : $uArr['Row'];
+                                $devPin1 = isset($uRow['PIN']) ? (int) $uRow['PIN'] : null;
+                                $devPin2 = isset($uRow['PIN2']) ? (int) $uRow['PIN2'] : null;
+                                $candidatePins = array_values(array_unique(array_filter([$biometricId, $devPin1, $devPin2])));
+                                $devPri = (string) ($uRow['Privilege'] ?? '0');
+                                if ($devPri === '14' || $devPri === '1') {
+                                    $deviceIsAdmin = true;
+                                }
+                            }
+                        } else {
+                            $uXml = @simplexml_load_string((string) $userInfoRes);
+                            if ($uXml && isset($uXml->Row)) {
+                                foreach ($uXml->Row as $r) {
+                                    $devPin1 = isset($r->PIN) ? (int) $r->PIN : null;
+                                    $devPin2 = isset($r->PIN2) ? (int) $r->PIN2 : null;
+                                    $candidatePins = array_values(array_unique(array_filter([$biometricId, $devPin1, $devPin2])));
+                                    $devPri = (string) ($r->Privilege ?? '0');
+                                    if ($devPri === '14' || $devPri === '1') {
+                                        $deviceIsAdmin = true;
+                                    }
                                 }
                             }
                         }
                     } catch (\Throwable) {
                     }
 
-                    if (!empty($pulledTemplates)) {
-                        break;
+                    foreach ($candidatePins as $cPin) {
+                        for ($fid = 0; $fid <= 9; $fid++) {
+                            try {
+                                $userTemp = $tad->get_user_template(['pin' => $cPin, 'finger_id' => $fid]);
+
+                                if (is_object($userTemp) && method_exists($userTemp, 'to_array')) {
+                                    $tArr = $userTemp->to_array();
+                                    if (!empty($tArr['Row'])) {
+                                        $rows = isset($tArr['Row'][0]) ? $tArr['Row'] : [$tArr['Row']];
+                                        foreach ($rows as $r) {
+                                            $template = $r['Template'] ?? $r['TMP'] ?? null;
+                                            if (!empty($template)) {
+                                                $actualFid = (string) ($r['FingerID'] ?? $r['Finger_ID'] ?? $r['FID'] ?? $fid);
+                                                $pulledTemplates[$actualFid] = [
+                                                    'Finger_ID' => $actualFid,
+                                                    'Size' => (string) ($r['Size'] ?? strlen($template)),
+                                                    'Valid' => (string) ($r['Valid'] ?? '1'),
+                                                    'Template' => (string) $template,
+                                                ];
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                }
+
+                                $utemp = @simplexml_load_string((string) $userTemp);
+                                if ($utemp && isset($utemp->Row)) {
+                                    foreach ($utemp->Row as $userCred) {
+                                        $template = (string) ($userCred->Template ?? $userCred->TMP ?? '');
+                                        if ($template !== '') {
+                                            $actualFid = (string) ($userCred->FingerID ?? $userCred->Finger_ID ?? $fid);
+                                            $pulledTemplates[$actualFid] = [
+                                                'Finger_ID' => $actualFid,
+                                                'Size' => (string) ($userCred->Size ?? strlen($template)),
+                                                'Valid' => (string) ($userCred->Valid ?? '1'),
+                                                'Template' => $template,
+                                            ];
+                                        }
+                                    }
+                                }
+                            } catch (\Throwable) {
+                            }
+                        }
+
+                        if (!empty($pulledTemplates)) {
+                            break;
+                        }
                     }
+                } catch (\Throwable $e) {
+                    Log::channel('device_logs')->warning("BiometricDeviceControlService::pullUserTemplatesFromDevice TAD error: {$e->getMessage()}");
                 }
             }
         }

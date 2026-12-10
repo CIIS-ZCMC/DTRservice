@@ -260,7 +260,7 @@ class EmployeeBiometricController extends Controller
     }
 
     /**
-     * Push selected users to registering devices (ADMS sync + direct TAD push).
+     * Push selected users to registering devices (ADMS sync + direct TAD push after response).
      */
     public function pushToRegisteringDevices(Request $request): JsonResponse
     {
@@ -270,27 +270,33 @@ class EmployeeBiometricController extends Controller
         }
 
         try {
-            $regDevices = Devices::where('is_registration', 1)->where('is_active', 1)->get();
-            if ($regDevices->isEmpty()) {
-                $regDevices = Devices::where('is_registration', 1)->get();
-            }
-
             foreach ($biometricIds as $biometricId) {
                 $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
+            }
 
-                $bio = Biometrics::where('biometric_id', $biometricId)->first();
-                if ($bio) {
-                    foreach ($regDevices as $device) {
-                        $this->deviceControl->pushUserToDeviceDirect($device, $bio);
+            $deviceControl = $this->deviceControl;
+            dispatch(function () use ($deviceControl, $biometricIds) {
+                @set_time_limit(120);
+                $regDevices = Devices::where('is_registration', 1)->where('is_active', 1)->get();
+                if ($regDevices->isEmpty()) {
+                    $regDevices = Devices::where('is_registration', 1)->get();
+                }
+                foreach ($biometricIds as $biometricId) {
+                    $bio = Biometrics::where('biometric_id', $biometricId)->first();
+                    if ($bio) {
+                        foreach ($regDevices as $device) {
+                            $deviceControl->pushUserToDeviceDirect($device, $bio);
+                        }
                     }
                 }
-            }
+            })->afterResponse();
 
             return response()->json([
                 'success' => true,
                 'message' => 'User data successfully pushed to registering device(s).',
             ]);
         } catch (\Throwable $e) {
+            Log::error('pushToRegisteringDevices error', ['exception' => get_class($e), 'message' => $e->getMessage(), 'file' => $e->getFile(), 'line' => $e->getLine()]);
             Log::channel('device_logs')->error('pushToRegisteringDevices error: ' . $e->getMessage());
 
             return response()->json([
@@ -302,14 +308,18 @@ class EmployeeBiometricController extends Controller
 
     /**
      * Pull selected users' biometric templates from registering device(s), merge into DB,
-     * and broadcast to all terminals via ADMS + default receiver devices.
+     * and broadcast to all terminals via ADMS + default receiver devices (after response).
      */
     public function pullFromRegisteringDevices(Request $request): JsonResponse
     {
+        @set_time_limit(120);
+
         $biometricIds = $this->extractBiometricIds($request);
         if (empty($biometricIds)) {
             return response()->json(['success' => false, 'message' => 'No users selected.'], 422);
         }
+
+        $targetFingerId = $request->filled('finger_id') ? (int) $request->input('finger_id') : null;
 
         try {
             $devices = $this->resolveTargetRegistrationDevices($request->input('deviceName'));
@@ -326,6 +336,7 @@ class EmployeeBiometricController extends Controller
 
             $successCount = 0;
             $failureCount = 0;
+            $pulledIds = [];
 
             foreach ($biometricIds as $biometricId) {
                 $fetched = false;
@@ -334,29 +345,72 @@ class EmployeeBiometricController extends Controller
                     if ($this->deviceControl->pullUserTemplatesFromDevice($device, $biometricId)) {
                         $fetched = true;
                         $successCount++;
+                        $pulledIds[] = $biometricId;
 
-                        // Broadcast newly pulled templates via ADMS queue
+                        // Broadcast newly pulled templates via ADMS queue immediately
                         try {
                             $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
-                        } catch (\Throwable) {
-                        }
-
-                        // Direct TAD push to default receiver devices
-                        $bio = Biometrics::where('biometric_id', $biometricId)->first();
-                        if ($bio) {
-                            $receivers = Devices::where('receiver_by_default', 1)->where('is_active', 1)->get();
-                            foreach ($receivers as $receiver) {
-                                $this->deviceControl->pushUserToDeviceDirect($receiver, $bio);
-                            }
+                        } catch (\Throwable $syncErr) {
+                            Log::channel('device_logs')->warning("ADMS broadcast after pull failed for PIN {$biometricId}: {$syncErr->getMessage()}");
                         }
 
                         break;
                     }
                 }
 
+                // Fallback check: ADMS-only terminals automatically push BIODATA/FINGERTMP to /iclock/cdata
+                // right after the 3 scans, so the finger may already be stored in DB even if direct SOAP/TAD is unreachable.
+                if (!$fetched && $targetFingerId !== null) {
+                    $existingBio = Biometrics::where('biometric_id', $biometricId)->first();
+                    if ($existingBio) {
+                        $existingTemplates = $this->deviceControl->decodeTemplates($existingBio->biometric);
+                        foreach ($existingTemplates as $tmpl) {
+                            $fid = $tmpl['Finger_ID'] ?? $tmpl['FID'] ?? null;
+                            if ($fid !== null && (int) $fid === $targetFingerId) {
+                                $fetched = true;
+                                $successCount++;
+                                $pulledIds[] = $biometricId;
+                                try {
+                                    $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
+                                } catch (\Throwable) {
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 if (!$fetched) {
                     $failureCount++;
                 }
+            }
+
+            // Dispatch direct TAD pushes to receiver devices AFTER sending the HTTP response
+            // so unreachable/slow terminals never cause a 500 execution timeout.
+            if (!empty($pulledIds)) {
+                $deviceControl = $this->deviceControl;
+                dispatch(function () use ($deviceControl, $pulledIds) {
+                    @set_time_limit(180);
+                    $hasReceiverCol = Schema::hasColumn('devices', 'receiver_by_default');
+                    $query = Devices::where('is_active', 1);
+                    if ($hasReceiverCol) {
+                        $query->where('receiver_by_default', 1);
+                    }
+                    $receivers = $query->get();
+
+                    foreach ($pulledIds as $pin) {
+                        $bio = Biometrics::where('biometric_id', $pin)->first();
+                        if (!$bio) {
+                            continue;
+                        }
+                        foreach ($receivers as $receiver) {
+                            if (method_exists($receiver, 'canReceiveSync') && !$receiver->canReceiveSync()) {
+                                continue;
+                            }
+                            $deviceControl->pushUserToDeviceDirect($receiver, $bio);
+                        }
+                    }
+                })->afterResponse();
             }
 
             return response()->json([
@@ -370,6 +424,12 @@ class EmployeeBiometricController extends Controller
                 ],
             ]);
         } catch (\Throwable $e) {
+            Log::error('pullFromRegisteringDevices error', [
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
             Log::channel('device_logs')->error('pullFromRegisteringDevices error: ' . $e->getMessage());
 
             return response()->json([
@@ -380,7 +440,7 @@ class EmployeeBiometricController extends Controller
     }
 
     /**
-     * Push selected users to operating devices (ADMS sync + direct TAD push).
+     * Push selected users to operating devices (ADMS sync + direct TAD push after response).
      */
     public function pushToOperatingDevices(Request $request): JsonResponse
     {
@@ -390,27 +450,36 @@ class EmployeeBiometricController extends Controller
         }
 
         try {
-            $operatingDevices = Devices::where('is_registration', 0)->where('is_active', 1)->get();
-            if ($operatingDevices->isEmpty()) {
-                $operatingDevices = Devices::where('is_registration', 0)->get();
-            }
-
             foreach ($biometricIds as $biometricId) {
                 $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
+            }
 
-                $bio = Biometrics::where('biometric_id', $biometricId)->first();
-                if ($bio) {
-                    foreach ($operatingDevices as $device) {
-                        $this->deviceControl->pushUserToDeviceDirect($device, $bio);
+            $deviceControl = $this->deviceControl;
+            dispatch(function () use ($deviceControl, $biometricIds) {
+                @set_time_limit(180);
+                $operatingDevices = Devices::where('is_registration', 0)->where('is_active', 1)->get();
+                if ($operatingDevices->isEmpty()) {
+                    $operatingDevices = Devices::where('is_registration', 0)->get();
+                }
+                foreach ($biometricIds as $biometricId) {
+                    $bio = Biometrics::where('biometric_id', $biometricId)->first();
+                    if ($bio) {
+                        foreach ($operatingDevices as $device) {
+                            if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
+                                continue;
+                            }
+                            $deviceControl->pushUserToDeviceDirect($device, $bio);
+                        }
                     }
                 }
-            }
+            })->afterResponse();
 
             return response()->json([
                 'success' => true,
                 'message' => 'User data pushed to operating devices successfully!',
             ]);
         } catch (\Throwable $e) {
+            Log::error('pushToOperatingDevices error', ['exception' => get_class($e), 'message' => $e->getMessage(), 'file' => $e->getFile(), 'line' => $e->getLine()]);
             Log::channel('device_logs')->error('pushToOperatingDevices error: ' . $e->getMessage());
 
             return response()->json([
@@ -434,22 +503,33 @@ class EmployeeBiometricController extends Controller
         $newPrivilege = $unset ? 0 : 1;
 
         try {
-            $activeDevices = Devices::where('is_active', 1)->get();
-            if ($activeDevices->isEmpty()) {
-                $activeDevices = Devices::all();
-            }
-
             foreach ($biometricIds as $biometricId) {
                 $bio = Biometrics::where('biometric_id', $biometricId)->first();
                 if ($bio) {
                     // Biometrics::updated observer automatically queues ADMS DATA USER with updated Pri
                     $bio->update(['privilege' => $newPrivilege]);
-
-                    foreach ($activeDevices as $device) {
-                        $this->deviceControl->pushUserToDeviceDirect($device, $bio);
-                    }
                 }
             }
+
+            $deviceControl = $this->deviceControl;
+            dispatch(function () use ($deviceControl, $biometricIds) {
+                @set_time_limit(180);
+                $activeDevices = Devices::where('is_active', 1)->get();
+                if ($activeDevices->isEmpty()) {
+                    $activeDevices = Devices::all();
+                }
+                foreach ($biometricIds as $biometricId) {
+                    $bio = Biometrics::where('biometric_id', $biometricId)->first();
+                    if ($bio) {
+                        foreach ($activeDevices as $device) {
+                            if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
+                                continue;
+                            }
+                            $deviceControl->pushUserToDeviceDirect($device, $bio);
+                        }
+                    }
+                }
+            })->afterResponse();
 
             return response()->json([
                 'success' => true,
@@ -458,6 +538,7 @@ class EmployeeBiometricController extends Controller
                     : 'Selected users successfully set as Super Admin on all devices.',
             ]);
         } catch (\Throwable $e) {
+            Log::error('setSuperAdmin error', ['exception' => get_class($e), 'message' => $e->getMessage(), 'file' => $e->getFile(), 'line' => $e->getLine()]);
             Log::channel('device_logs')->error('setSuperAdmin error: ' . $e->getMessage());
 
             return response()->json([
@@ -468,7 +549,7 @@ class EmployeeBiometricController extends Controller
     }
 
     /**
-     * Remove selected users from all operating devices (ADMS + direct TAD).
+     * Remove selected users from all operating devices (ADMS + direct TAD after response).
      */
     public function removeUsersFromDevices(Request $request): JsonResponse
     {
@@ -478,25 +559,34 @@ class EmployeeBiometricController extends Controller
         }
 
         try {
-            $operatingDevices = Devices::where('is_registration', 0)->where('is_active', 1)->get();
-            if ($operatingDevices->isEmpty()) {
-                $operatingDevices = Devices::where('is_registration', 0)->get();
-            }
-
             foreach ($biometricIds as $biometricId) {
                 $bio = Biometrics::where('biometric_id', $biometricId)->first();
                 $this->deviceControl->deleteUserViaAdms($biometricId, $bio);
-
-                foreach ($operatingDevices as $device) {
-                    $this->deviceControl->deleteUserFromDeviceDirect($device, $biometricId);
-                }
             }
+
+            $deviceControl = $this->deviceControl;
+            dispatch(function () use ($deviceControl, $biometricIds) {
+                @set_time_limit(180);
+                $operatingDevices = Devices::where('is_registration', 0)->where('is_active', 1)->get();
+                if ($operatingDevices->isEmpty()) {
+                    $operatingDevices = Devices::where('is_registration', 0)->get();
+                }
+                foreach ($biometricIds as $biometricId) {
+                    foreach ($operatingDevices as $device) {
+                        if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
+                            continue;
+                        }
+                        $deviceControl->deleteUserFromDeviceDirect($device, $biometricId);
+                    }
+                }
+            })->afterResponse();
 
             return response()->json([
                 'success' => true,
                 'message' => 'Selected users successfully removed from all operating devices.',
             ]);
         } catch (\Throwable $e) {
+            Log::error('removeUsersFromDevices error', ['exception' => get_class($e), 'message' => $e->getMessage(), 'file' => $e->getFile(), 'line' => $e->getLine()]);
             Log::channel('device_logs')->error('removeUsersFromDevices error: ' . $e->getMessage());
 
             return response()->json([
