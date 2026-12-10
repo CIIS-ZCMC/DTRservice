@@ -1287,6 +1287,7 @@
                         <select id="cmdSelect" class="w-full themed-input rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none">
                             <optgroup label="Biometrics & Fingerprint Sync">
                                 <option value="biometrics:sync-device">biometrics:sync-device - Sync DB Masterlist & Templates to Device(s)</option>
+                                <option value="biometrics:sync-missing">biometrics:sync-missing - Sync Only Missing/Mismatched Data to Device(s)</option>
                                 <option value="biometrics:import-from-logs">biometrics:import-from-logs - Recover Dropped Templates from Logs</option>
                             </optgroup>
                             <optgroup label="Diagnostics & Live Template Verification">
@@ -2973,7 +2974,7 @@
         // ==================== COMMAND RUNNER LOGIC ====================
         const cmdRunner = {
             manifest: null,
-            nativeMultiPinCommands: new Set(['biometrics:sync-device', 'biometrics:delete-user', 'app:biometric-delete']),
+            nativeMultiPinCommands: new Set(['biometrics:sync-device', 'biometrics:sync-missing', 'biometrics:delete-user', 'app:biometric-delete']),
             devices: [],
             selectedDeviceIds: new Set(),
             deviceSearch: '',
@@ -3487,6 +3488,26 @@
                     `;
                     break;
 
+                case 'biometrics:sync-missing':
+                    html = `
+                        <div class="space-y-2">
+                            <div class="text-xs font-bold themed-text-primary">Live Delta Sync Options</div>
+                            <label class="flex items-center gap-2 text-xs themed-text-secondary cursor-pointer">
+                                <input type="checkbox" id="opt_missing_dry_run" class="rounded border-slate-400 dark:border-slate-600 text-blue-600 focus:ring-0">
+                                <span>Dry-Run preview only (<code>--dry-run</code> - inspect missing data without queueing commands)</span>
+                            </label>
+                            <label class="flex items-center gap-2 text-xs themed-text-secondary cursor-pointer">
+                                <input type="checkbox" id="opt_missing_clean_ghosts" class="rounded border-slate-400 dark:border-slate-600 text-blue-600 focus:ring-0" checked>
+                                <span>Auto-clean ghost finger slots for synced users (uncheck for <code>--no-clean</code>)</span>
+                            </label>
+                            <label class="flex items-center gap-2 text-xs themed-text-secondary cursor-pointer">
+                                <input type="checkbox" id="opt_missing_table" class="rounded border-slate-400 dark:border-slate-600 text-blue-600 focus:ring-0" checked>
+                                <span>Display detailed per-PIN breakdown table in console (<code>--table</code>)</span>
+                            </label>
+                        </div>
+                    `;
+                    break;
+
                 case 'biometrics:check-device':
                     html = `
                         <div class="space-y-2">
@@ -3777,6 +3798,19 @@
                     if (cleanUnused && !cleanUnused.checked) parts.push('--no-clean');
                     const showTable = document.getElementById('opt_table');
                     if (showTable && showTable.checked) parts.push('--table');
+                    break;
+
+                case 'biometrics:sync-missing':
+                    if (isAll) {
+                        parts.push('--all-devices');
+                    } else {
+                        parts.push(targetDeviceObj.serial_number || `DEV_${targetDeviceObj.id}`);
+                    }
+                    if (commaPins) parts.push(`--pin=${commaPins}`);
+                    if (document.getElementById('opt_missing_dry_run')?.checked) parts.push('--dry-run');
+                    const missingCleanGhosts = document.getElementById('opt_missing_clean_ghosts');
+                    if (missingCleanGhosts && !missingCleanGhosts.checked) parts.push('--no-clean');
+                    if (document.getElementById('opt_missing_table')?.checked) parts.push('--table');
                     break;
 
                 case 'biometrics:check-device':
@@ -4517,6 +4551,11 @@
                 case 'biometrics:sync-device':
                     params.no_clean = !document.getElementById('opt_clean_unused')?.checked;
                     params.table = document.getElementById('opt_table')?.checked;
+                    break;
+                case 'biometrics:sync-missing':
+                    params.dry_run = !!document.getElementById('opt_missing_dry_run')?.checked;
+                    params.no_clean = !document.getElementById('opt_missing_clean_ghosts')?.checked;
+                    params.table = !!document.getElementById('opt_missing_table')?.checked;
                     break;
                 case 'biometrics:check-device':
                     params.mode = document.querySelector('input[name="opt_check_mode"]:checked')?.value || 'inspect';

@@ -27,6 +27,16 @@ class CommandRunnerController extends Controller
             'device_requirement' => 'device_or_all',
             'danger_level' => 'normal',
         ],
+        'biometrics:sync-missing' => [
+            'name' => 'biometrics:sync-missing',
+            'title' => 'Sync Missing Data to Device (Live Diff)',
+            'category' => 'Biometrics & Provisioning',
+            'guide' => 'NEW_DEVICE_GUIDE.md',
+            'description' => 'Inspect physical terminal(s) via TAD/SOAP and push only missing users, missing/changed templates, profile fixes, and ghost slot cleanups from database.',
+            'pin_requirement' => 'optional',
+            'device_requirement' => 'device_or_all',
+            'danger_level' => 'normal',
+        ],
         'biometrics:check-device' => [
             'name' => 'biometrics:check-device',
             'title' => 'Check Live Enrolled Fingers & Auto-Fix',
@@ -200,6 +210,7 @@ class CommandRunnerController extends Controller
      */
     protected const NATIVE_MULTI_PIN_COMMANDS = [
         'biometrics:sync-device',
+        'biometrics:sync-missing',
         'biometrics:delete-user',
         'app:biometric-delete',
     ];
@@ -320,6 +331,7 @@ class CommandRunnerController extends Controller
         // Enforce HRBLIZ send-only protection across every targeted device
         $restrictedCommands = [
             'biometrics:sync-device',
+            'biometrics:sync-missing',
             'biometrics:check-device',
             'biometrics:check-device-match',
             'biometrics:delete-user',
@@ -573,6 +585,36 @@ class CommandRunnerController extends Controller
 
                 if (!empty($params['table'])) {
                     $artisanParams['--table'] = true;
+                }
+                break;
+
+            case 'biometrics:sync-missing':
+                if ($deviceTarget === 'all') {
+                    $artisanParams['--all-devices'] = true;
+                } elseif ($device) {
+                    $artisanParams['device_sn'] = $device->serial_number;
+                } else {
+                    throw new \InvalidArgumentException('Target device or --all-devices is required.');
+                }
+
+                if ($commaPins !== null) {
+                    $artisanParams['--pin'] = $commaPins;
+                }
+
+                if (!empty($params['dry_run'])) {
+                    $artisanParams['--dry-run'] = true;
+                }
+
+                if (!empty($params['no_clean'])) {
+                    $artisanParams['--no-clean'] = true;
+                }
+
+                if (!empty($params['table'])) {
+                    $artisanParams['--table'] = true;
+                }
+
+                if (!empty($params['timeout'])) {
+                    $artisanParams['--timeout'] = max(1, min(30, (int)$params['timeout']));
                 }
                 break;
 
