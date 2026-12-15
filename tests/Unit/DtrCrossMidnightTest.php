@@ -234,4 +234,375 @@ test('generateReport correctly matches today schedule when prev day is cross-mid
     expect($records[1]['has_schedule'])->toHaveCount(1);
 });
 
+test('external employee: early AM arrival on split shift after 5PM-2AM cross-midnight is not stolen as cross-midnight checkout', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $schedDec03 = new ExternalSchedule([
+        'dtr_date' => '2026-12-03',
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+        'is_shifting' => true,
+    ]);
+
+    $schedDec04 = new ExternalSchedule([
+        'dtr_date' => '2026-12-04',
+        'first_in' => '08:00:00',
+        'first_out' => '12:00:00',
+        'second_in' => '13:00:00',
+        'second_out' => '17:00:00',
+        'is_shifting' => false,
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 8500,
+            'name' => 'External Partner',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-03',
+                'schedule' => $schedDec03,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 16:55:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-04',
+                'schedule' => $schedDec04,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:10:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:10:15'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:15:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:15:10'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:51:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:52:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:02:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:02:15'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(8500, '2026-12-03', '2026-12-04');
+    $records = $report['daily_records'];
+
+    expect($records)->toHaveCount(2);
+    expect($records[1]['dtr_date'])->toBe('2026-12-04');
+    expect($records[1]['first_in'])->toBe('07:10 AM');
+    expect($records[1]['first_out'])->toBe('12:15 PM');
+    expect($records[1]['second_in'])->toBe('12:52 PM');
+    expect($records[1]['second_out'])->toBe('05:02 PM');
+    expect($records[1]['undertime'])->toBeNull();
+    expect($records[1]['has_schedule'])->toHaveCount(1);
+});
+
+test('internal employee: early AM arrival on split shift after 5PM-2AM cross-midnight is not stolen as cross-midnight checkout', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $schedDec03 = new Schedule(['date' => '2026-12-03']);
+    $shiftDec03 = new TimeShifts([
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+    ]);
+
+    $schedDec04 = new Schedule(['date' => '2026-12-04']);
+    $shiftDec04 = new TimeShifts([
+        'first_in' => '08:00:00',
+        'first_out' => '12:00:00',
+        'second_in' => '13:00:00',
+        'second_out' => '17:00:00',
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 1234,
+            'name' => 'Internal Employee',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-03',
+                'schedule' => $schedDec03,
+                'time_shift' => $shiftDec03,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 16:55:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-04',
+                'schedule' => $schedDec04,
+                'time_shift' => $shiftDec04,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:10:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:10:15'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:15:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:15:10'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:51:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:52:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:02:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:02:15'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(1234, '2026-12-03', '2026-12-04');
+    $records = $report['daily_records'];
+
+    expect($records)->toHaveCount(2);
+    expect($records[1]['dtr_date'])->toBe('2026-12-04');
+    expect($records[1]['first_in'])->toBe('07:10 AM');
+    expect($records[1]['first_out'])->toBe('12:15 PM');
+    expect($records[1]['second_in'])->toBe('12:52 PM');
+    expect($records[1]['second_out'])->toBe('05:02 PM');
+    expect($records[1]['undertime'])->toBeNull();
+    expect($records[1]['has_schedule'])->toHaveCount(1);
+});
+
+test('split shift following cross-midnight keeps today scheduled AM out when actual 2AM checkout log also exists', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $schedDec03 = new Schedule(['date' => '2026-12-03']);
+    $shiftDec03 = new TimeShifts([
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+    ]);
+
+    $schedDec04 = new Schedule(['date' => '2026-12-04']);
+    $shiftDec04 = new TimeShifts([
+        'first_in' => '08:00:00',
+        'first_out' => '12:00:00',
+        'second_in' => '13:00:00',
+        'second_out' => '17:00:00',
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 1234,
+            'name' => 'Internal Employee',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-03',
+                'schedule' => $schedDec03,
+                'time_shift' => $shiftDec03,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 16:55:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-04',
+                'schedule' => $schedDec04,
+                'time_shift' => $shiftDec04,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 02:05:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:10:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:15:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:52:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:02:00'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(1234, '2026-12-03', '2026-12-04');
+    $records = $report['daily_records'];
+
+    expect($records[1]['first_in'])->toBe('07:10 AM');
+    expect($records[1]['first_out'])->toBe('12:15 PM');
+    expect($records[1]['second_in'])->toBe('12:52 PM');
+    expect($records[1]['second_out'])->toBe('05:02 PM');
+    expect($records[1]['undertime'])->toBeNull();
+});
+
+test('cross-midnight checkout remaining in first_out does not trigger bogus early-out undertime on split shift', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $schedDec03 = new ExternalSchedule([
+        'dtr_date' => '2026-12-03',
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+        'is_shifting' => true,
+    ]);
+
+    $schedDec04 = new ExternalSchedule([
+        'dtr_date' => '2026-12-04',
+        'first_in' => '08:00:00',
+        'first_out' => '12:00:00',
+        'second_in' => '13:00:00',
+        'second_out' => '17:00:00',
+        'is_shifting' => false,
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 8500,
+            'name' => 'External Partner',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-03',
+                'schedule' => $schedDec03,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 16:55:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-04',
+                'schedule' => $schedDec04,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 02:05:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:50:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 12:55:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 17:05:00'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(8500, '2026-12-03', '2026-12-04');
+    $records = $report['daily_records'];
+
+    expect($records[1]['first_in'])->toBe('07:50 AM');
+    expect($records[1]['first_out'])->toBe('02:05 AM');
+    expect($records[1]['second_in'])->toBe('12:55 PM');
+    expect($records[1]['second_out'])->toBe('05:05 PM');
+    expect($records[1]['undertime'])->toBeNull();
+});
+
+test('consecutive 5PM-2AM cross-midnight shifts preserve 2AM checkout and do not steal early PM check-in', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $schedDec02 = new ExternalSchedule([
+        'dtr_date' => '2026-12-02',
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+        'is_shifting' => true,
+    ]);
+
+    $schedDec03 = new ExternalSchedule([
+        'dtr_date' => '2026-12-03',
+        'first_in' => '17:00:00',
+        'first_out' => '02:00:00',
+        'second_in' => null,
+        'second_out' => null,
+        'is_shifting' => true,
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 8500,
+            'name' => 'External Partner',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-02',
+                'schedule' => $schedDec02,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-02', 'date_time' => '2026-12-02 16:50:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-03',
+                'schedule' => $schedDec03,
+                'time_shift' => null,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 02:05:00'],
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 16:55:00'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(8500, '2026-12-02', '2026-12-03');
+    $records = $report['daily_records'];
+
+    expect($records[1]['first_in'])->toBeNull();
+    expect($records[1]['first_out'])->toBe('02:05 AM');
+    expect($records[1]['second_in'])->toBe('04:55 PM');
+    expect($records[1]['second_out'])->toBeNull();
+    expect($records[1]['undertime'])->toBeNull();
+});
+
+test('internal employee: early arrival on 8AM-4PM shift after 10PM-6AM cross-midnight is not stolen', function () {
+    $repository = Mockery::mock(DtrReportRepository::class)->makePartial();
+
+    $sched1 = new Schedule(['date' => '2026-12-03']);
+    $shift1 = new TimeShifts([
+        'first_in' => '22:00:00',
+        'first_out' => '06:00:00',
+        'second_in' => null,
+        'second_out' => null,
+    ]);
+
+    $sched2 = new Schedule(['date' => '2026-12-04']);
+    $shift2 = new TimeShifts([
+        'first_in' => '08:00:00',
+        'first_out' => '16:00:00',
+        'second_in' => null,
+        'second_out' => null,
+    ]);
+
+    $mockData = [
+        'employee' => [
+            'biometric_id' => 1234,
+            'name' => 'Internal Employee',
+        ],
+        'records' => [
+            [
+                'date' => '2026-12-03',
+                'schedule' => $sched1,
+                'time_shift' => $shift1,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-03', 'date_time' => '2026-12-03 21:55:00'],
+                ],
+            ],
+            [
+                'date' => '2026-12-04',
+                'schedule' => $sched2,
+                'time_shift' => $shift2,
+                'device_logs' => [
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 07:30:00'],
+                    ['dtr_date' => '2026-12-04', 'date_time' => '2026-12-04 16:05:00'],
+                ],
+            ],
+        ],
+    ];
+
+    $repository->shouldReceive('getEmployeeDtrData')->andReturn($mockData);
+
+    $report = $repository->generateReport(1234, '2026-12-03', '2026-12-04');
+    $records = $report['daily_records'];
+
+    expect($records[1]['first_in'])->toBe('07:30 AM');
+    expect($records[1]['first_out'])->toBeNull();
+    expect($records[1]['second_in'])->toBeNull();
+    expect($records[1]['second_out'])->toBe('04:05 PM');
+    expect($records[1]['undertime'])->toBeNull();
+});
+
 

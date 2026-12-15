@@ -965,6 +965,8 @@ class DtrReportRepository implements DtrReportRepositoryInterface
 
             // Handle cross-midnight FIRST: if previous day was cross-midnight, find out time in current day's logs
             $crossMidnightLogDateTime = null;
+            $crossMidnightSlot = null;
+            $amPmThreshold = '13:00:00';
 
             // Build previous day's schedule data
             $prevScheduleData = null;
@@ -1001,21 +1003,28 @@ class DtrReportRepository implements DtrReportRepositoryInterface
 
                         // Dynamic search window based on current day's schedule
                         $maxSearchTime = null;
-                        $searchThreshold = 21600; // 6h default
+                        $searchThreshold = 21600; // 6h default when current day has no schedule
 
                         if ($scheduleData && !empty($scheduleData['first_entry'])) {
-                            $currentIsCrossMidnight = !empty($scheduleData['is_cross_midnight']);
-                            if (!$currentIsCrossMidnight) {
-                                // Current day has a normal schedule: don't steal its first_in log
+                            $prevOutTs = strtotime($date . ' ' . $prevLastEntry);
+                            $currInTs = strtotime($date . ' ' . $scheduleData['first_entry']);
+
+                            if ($currInTs > $prevOutTs) {
+                                // Only claim logs strictly closer to yesterday's checkout than to today's first_entry
+                                // so early arrivals for today's shift are never stolen as cross-midnight checkouts.
+                                $midTs = (int) floor(($prevOutTs + $currInTs) / 2);
+                                $maxSearchTime = date('H:i:s', max($prevOutTs, $midTs - 1));
+                                $searchThreshold = 12600; // 3.5h standard schedule window
+                            } else {
+                                // Overlapping/back-to-back shift (e.g. 24h 08:00->08:00 followed by 08:00->17:00)
                                 $maxSearchTime = $scheduleData['first_entry'];
-                                $searchThreshold = max(3600, strtotime($scheduleData['first_entry']) - strtotime($prevLastEntry));
+                                $searchThreshold = 3600;
                             }
                         }
 
                         $crossMidnightLogDateTime = $this->findClosestLog($deviceLogs, $targetDateTime, '00:00:00', $maxSearchTime, $searchThreshold);
 
                         // Dynamic AM/PM threshold from current day's schedule
-                        $amPmThreshold = '13:00:00';
                         if ($scheduleData) {
                             if (!empty($scheduleData['second_entry'])) {
                                 $amPmThreshold = $scheduleData['second_entry'];
@@ -1036,8 +1045,10 @@ class DtrReportRepository implements DtrReportRepositoryInterface
                             // AM log -> first_out; PM log -> second_out
                             if ($logTime < $amPmThreshold) {
                                 $timeSlots['first_out'] = $formattedTime;
+                                $crossMidnightSlot = 'first_out';
                             } else {
                                 $timeSlots['second_out'] = $formattedTime;
+                                $crossMidnightSlot = 'second_out';
                             }
                         }
                     }
@@ -1072,10 +1083,15 @@ class DtrReportRepository implements DtrReportRepositoryInterface
 
             if (!empty($logsForMatching) && $scheduleData) {
                 $matchedSlots = $this->matchLogsToScheduleSlots($logsForMatching, $scheduleData, $date);
-                // Merge: only fill slots that are still null (don't overwrite cross-midnight values)
+                $hasScheduledBreak = !empty($scheduleData['second_entry']) && !empty($scheduleData['third_entry']);
+
+                // Merge: preserve cross-midnight checkout unless today's own scheduled break slot matched a log
                 foreach ($matchedSlots as $key => $value) {
-                    if ($timeSlots[$key] === null && $value !== null) {
+                    if ($value !== null && ($timeSlots[$key] === null || ($hasScheduledBreak && $key === $crossMidnightSlot))) {
                         $timeSlots[$key] = $value;
+                        if ($key === $crossMidnightSlot) {
+                            $crossMidnightSlot = null;
+                        }
                     }
                 }
             }
@@ -1223,7 +1239,7 @@ class DtrReportRepository implements DtrReportRepositoryInterface
             if ($isFuture) {
                 $undertime = 0;
             } else {
-                $undertime = $this->calculateUndertime($timeSlots, $scheduleData);
+                $undertime = $this->calculateUndertime($timeSlots, $scheduleData, $crossMidnightSlot);
             }
 
             $dailyRecords[] = [
@@ -1401,7 +1417,7 @@ class DtrReportRepository implements DtrReportRepositoryInterface
     /**
      * Calculate undertime in minutes by comparing actual log times vs schedule times
      */
-    private function calculateUndertime(array $timeSlots, ?array $scheduleData): ?int
+    private function calculateUndertime(array $timeSlots, ?array $scheduleData, ?string $crossMidnightSlot = null): ?int
     {
         if (!$scheduleData) {
             return null;
@@ -1445,9 +1461,9 @@ class DtrReportRepository implements DtrReportRepositoryInterface
         $schedLast = $toMinutesFrom24($last);
 
         $actualFirstIn = $toMinutes($timeSlots['first_in']);
-        $actualFirstOut = $toMinutes($timeSlots['first_out']);
+        $actualFirstOut = $crossMidnightSlot === 'first_out' ? null : $toMinutes($timeSlots['first_out']);
         $actualSecondIn = $toMinutes($timeSlots['second_in']);
-        $actualSecondOut = $toMinutes($timeSlots['second_out']);
+        $actualSecondOut = $crossMidnightSlot === 'second_out' ? null : $toMinutes($timeSlots['second_out']);
 
         // Skip undertime calculation for non-time values (LV, OB, OT, CTO, ABSENT, DAY OFF, holidays)
         $isNonTimeValue = function ($val) use ($toMinutes) {
