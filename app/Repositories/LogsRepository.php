@@ -427,22 +427,62 @@ class LogsRepository implements LogsRepositoryInterface
                 return false;
             }
 
-            // Loop through active attendances and find matching open_date
-            foreach ($activeAttendances as $attendance) {
-                if ($attendance->open_date === $data['dtr_date']) {
-                    $matchedAttendance = $attendance;
-                    break;
+            // Filter active attendances matching the device date (supports open_date..closing_date or single open_date)
+            $dtrDate = $data['dtr_date'];
+            $dateMatchedAttendances = $activeAttendances->filter(function ($attendance) use ($dtrDate) {
+                if (empty($attendance->open_date)) {
+                    return false;
+                }
+                if (!empty($attendance->closing_date)) {
+                    return $dtrDate >= $attendance->open_date && $dtrDate <= $attendance->closing_date;
+                }
+                return $attendance->open_date === $dtrDate;
+            });
+
+            if ($dateMatchedAttendances->isNotEmpty()) {
+                $punchTime = Carbon::parse($data['dtr_time'])->format('H:i:s');
+
+                // Pass 1: Match attendances with an explicit pull time range first (inclusive)
+                foreach ($dateMatchedAttendances as $attendance) {
+                    if (!empty($attendance->pull_start_time) && !empty($attendance->pull_end_time)) {
+                        $startTime = Carbon::parse($attendance->pull_start_time)->format('H:i:s');
+                        $endTime = Carbon::parse($attendance->pull_end_time)->format('H:i:s');
+                        if ($punchTime >= $startTime && $punchTime <= $endTime) {
+                            $matchedAttendance = $attendance;
+                            break;
+                        }
+                    }
+                }
+
+                // Pass 2: Fall back to date-only attendances (where pull time range is not set)
+                if (!$matchedAttendance) {
+                    foreach ($dateMatchedAttendances as $attendance) {
+                        if (empty($attendance->pull_start_time) && empty($attendance->pull_end_time)) {
+                            $matchedAttendance = $attendance;
+                            break;
+                        }
+                    }
                 }
             }
 
             if (!$matchedAttendance) {
-                Log::channel('attendance_logs')->info('No attendance matching device date', [
-                    'device_date' => $data['dtr_date'],
-                    'biometric_id' => $data['biometric_id'],
-                    'full_data' => $data
-                ]);
+                $failureReason = $dateMatchedAttendances->isNotEmpty()
+                    ? 'no_matched_time_range'
+                    : 'no_matched_date';
+
+                Log::channel('attendance_logs')->info(
+                    $failureReason === 'no_matched_time_range'
+                        ? 'No attendance matching device punch time range'
+                        : 'No attendance matching device date',
+                    [
+                        'device_date' => $data['dtr_date'],
+                        'device_time' => $data['dtr_time'],
+                        'biometric_id' => $data['biometric_id'],
+                        'full_data' => $data
+                    ]
+                );
                 Log::channel('failed_attendancelogs')->warning('Failed attendance log', [
-                    'reason' => 'no_matched_date',
+                    'reason' => $failureReason,
                     'biometric_id' => $data['biometric_id'],
                     'dtr_date' => $data['dtr_date'],
                     'dtr_time' => $data['dtr_time'],
