@@ -12,6 +12,7 @@ use App\Models\DeviceLogs;
 use App\Models\DeviceLogsHrbliz;
 use App\Models\EmployeeProfile;
 use App\Models\ExternalEmployees;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -427,16 +428,23 @@ class LogsRepository implements LogsRepositoryInterface
                 return false;
             }
 
-            // Filter active attendances matching the device date (supports open_date..closing_date or single open_date)
-            $dtrDate = $data['dtr_date'];
+            // Filter active attendances matching the device date (supports open_date..closing_date,
+            // single open_date, or fallback to created_at date for legacy records without open_date)
+            $dtrDate = Carbon::parse($data['dtr_date'])->format('Y-m-d');
             $dateMatchedAttendances = $activeAttendances->filter(function ($attendance) use ($dtrDate) {
-                if (empty($attendance->open_date)) {
+                $openDate = !empty($attendance->open_date)
+                    ? Carbon::parse($attendance->open_date)->format('Y-m-d')
+                    : (!empty($attendance->created_at) ? Carbon::parse($attendance->created_at)->format('Y-m-d') : null);
+
+                if (empty($openDate)) {
                     return false;
                 }
-                if (!empty($attendance->closing_date)) {
-                    return $dtrDate >= $attendance->open_date && $dtrDate <= $attendance->closing_date;
-                }
-                return $attendance->open_date === $dtrDate;
+
+                $closingDate = !empty($attendance->closing_date)
+                    ? Carbon::parse($attendance->closing_date)->format('Y-m-d')
+                    : $openDate;
+
+                return $dtrDate >= $openDate && $dtrDate <= $closingDate;
             });
 
             if ($dateMatchedAttendances->isNotEmpty()) {
