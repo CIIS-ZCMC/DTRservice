@@ -274,11 +274,15 @@ class DeviceLogAlertController extends Controller
             'biometric_id' => 'nullable|string',
             'is_via_attendance_logs' => 'nullable',
             'attendance_info_ids' => 'nullable',
+            'show_reviewed_by' => 'nullable',
         ]);
 
         $name = $request->input('name');
         $biometricId = $request->input('biometric_id');
         $isViaAttendanceLogs = filter_var($request->input('is_via_attendance_logs'), FILTER_VALIDATE_BOOLEAN);
+        $showReviewedBy = $request->has('show_reviewed_by')
+            ? filter_var($request->input('show_reviewed_by'), FILTER_VALIDATE_BOOLEAN)
+            : !$request->is('api/*');
         $attendanceInfoIds = $request->input('attendance_info_ids');
         if (is_string($attendanceInfoIds)) {
             $attendanceInfoIds = array_filter(array_map('trim', explode(',', $attendanceInfoIds)));
@@ -394,6 +398,7 @@ class DeviceLogAlertController extends Controller
             'noData' => $logs->isEmpty(),
             'isMultipleDates' => count($datesList) > 1,
             'isViaAttendanceLogs' => $isViaAttendanceLogs,
+            'showReviewedBy' => $showReviewedBy,
         ])->setPaper('Letter', 'portrait');
 
         $sanitizedEmp = preg_replace('/[^A-Za-z0-9_]/', '_', $employeeName);
@@ -1114,6 +1119,9 @@ class DeviceLogAlertController extends Controller
             'noData' => $logs->isEmpty(),
             'isMultipleDates' => count($datesList) > 1,
             'isViaAttendanceLogs' => false,
+            'showReviewedBy' => $request->has('show_reviewed_by')
+                ? filter_var($request->input('show_reviewed_by'), FILTER_VALIDATE_BOOLEAN)
+                : true,
             'userSections' => $userSections,
         ])->setPaper('Letter', 'portrait');
 

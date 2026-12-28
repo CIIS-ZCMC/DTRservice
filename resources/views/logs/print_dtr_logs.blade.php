@@ -304,11 +304,13 @@
             <div class="line"></div>
         </div>
 
-        <div class="signature" style="margin-top: 45px;">
-            <span style="font-size: 10px; color: #656f74;">Reviewed by:</span><br>
-            <span>KRIZELLE MAE B. FALCASANTOS</span>
-            <div class="line"></div>
-        </div>
+        @if (!empty($showReviewedBy))
+            <div class="signature" style="margin-top: 45px;">
+                <span style="font-size: 10px; color: #656f74;">Reviewed by:</span><br>
+                <span>KRIZELLE MAE B. FALCASANTOS</span>
+                <div class="line"></div>
+            </div>
+        @endif
 
         <table id="footerTable">
             <tr>
