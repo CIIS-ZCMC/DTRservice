@@ -453,18 +453,6 @@ class BiometricDeviceControlService
                     'exceptions' => true,
                 ]);
 
-                // Resolve internal PIN so <SetUserTemplate> attaches to the exact user record updated above
-                $templatePin = $targetPin;
-                try {
-                    $lookupXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
-                        . "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$targetPin}</PIN></Arg></GetUserInfo>";
-                    $lookupResp = (string) $soapClient->__doRequest($lookupXml, $location, '', SOAP_1_1);
-                    if (preg_match('/<PIN>(\d+)<\/PIN>/', $lookupResp, $pinMatch) && (int) $pinMatch[1] > 0) {
-                        $templatePin = $pinMatch[1];
-                    }
-                } catch (\Throwable) {
-                }
-
                 $pushedAnyTemplate = false;
                 foreach ($templates as $row) {
                     $fid = $row['Finger_ID'] ?? $row['FID'] ?? null;
@@ -472,9 +460,10 @@ class BiometricDeviceControlService
                     if ($fid !== null && !empty($template)) {
                         $size = $row['Size'] ?? strlen($template);
                         $valid = $row['Valid'] ?? '1';
+                        // ZKTeco SOAP GetUserTemplate/SetUserTemplate expects badge PIN (PIN2), not internal auto-increment PIN
                         $tmplXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                             . "<SetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg>"
-                            . "<PIN>{$templatePin}</PIN>"
+                            . "<PIN>{$targetPin}</PIN>"
                             . "<FingerID>{$fid}</FingerID>"
                             . "<Size>{$size}</Size>"
                             . "<Valid>{$valid}</Valid>"
