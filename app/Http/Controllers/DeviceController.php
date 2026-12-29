@@ -1318,7 +1318,17 @@ class DeviceController extends Controller
         $responseLines = [];
         $sentIds = [];
         foreach ($commands as $cmd) {
-            $responseLines[] = "C:{$cmd['id']}:{$cmd['command']}";
+            $cmdStr = (string) ($cmd['command'] ?? '');
+            // Runtime safeguard: rewrite any stale queued DATA USER commands carrying TZ=1, TZ=0,
+            // or TZ=0000000100000000 (which ZKTeco ADMS misparses into TZ:1/0 or TZ:0/64) to TZ=0000000000000000.
+            if (str_starts_with($cmdStr, 'DATA USER ') && str_contains($cmdStr, "\tTZ=")) {
+                $cmdStr = (string) preg_replace(
+                    '/\tTZ=(?:1|0|0000000100000000)(?=\t|$)/i',
+                    "\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ,
+                    $cmdStr
+                );
+            }
+            $responseLines[] = "C:{$cmd['id']}:{$cmdStr}";
             $sentIds[] = $cmd['id'];
         }
 

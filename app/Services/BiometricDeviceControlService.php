@@ -63,9 +63,10 @@ class BiometricDeviceControlService
      * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>.
      * Hardware-verified against ZKTeco uFace202 Plus (ZMM720_TFT) and uFace800 (ZMM220_TFT):
      *   - SOAP <TZ1> maps to TimeZones[0] (UseOwnTZ: 0 = inherit Group 1's 24/7 TZ #1)
-     *   - SOAP <TZ2> maps to TimeZones[1] (Personal TZ1: 1 = 24/7 TZ #1)
+     *   - SOAP <TZ2> maps to TimeZones[1] (Personal TZ1: 0 when inheriting Group 1)
      *   - SOAP <TZ3> maps to TimeZones[2] (Personal TZ2: 0)
      * Sending <TZ1>1</TZ1><TZ2>0</TZ2> sets UseOwnTZ=1 & PersonalTZ1=0, causing "Invalid time period"!
+     * Matching ADMS TZ=0000000000000000 with <TZ1>0</TZ1><TZ2>0</TZ2><TZ3>0</TZ3> keeps SOAP & ADMS 100% identical.
      * Also preserves any existing internal <PIN> mapped to <PIN2> and calls <RefreshDB> immediately.
      */
     public function setUserInfoWithoutDelete(Devices|array $device, string $pin, string $name, int $privilege = 0): bool
@@ -84,7 +85,8 @@ class BiometricDeviceControlService
         }
 
         try {
-            $escapedName = htmlspecialchars($name, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+            $safeName = mb_substr(trim($name), 0, 24, 'UTF-8');
+            $escapedName = htmlspecialchars($safeName, ENT_XML1 | ENT_QUOTES, 'UTF-8');
             $location = "http://{$ip}:{$soapPort}/iWsService";
             $soapClient = new \SoapClient(null, [
                 'location' => $location,
@@ -115,13 +117,13 @@ class BiometricDeviceControlService
                 . "<Privilege>{$devPriv}</Privilege>"
                 . "<Card>0</Card>"
                 . "<PIN2>{$pin}</PIN2>"
-                . "<TZ1>0</TZ1><TZ2>1</TZ2><TZ3>0</TZ3>"
+                . "<TZ1>0</TZ1><TZ2>0</TZ2><TZ3>0</TZ3>"
                 . "</Arg></SetUserInfo>";
 
             $resp = $soapClient->__doRequest($xml, $location, '', SOAP_1_1);
 
             if (!empty($resp)) {
-                // Flush device user/access-control DB in RAM so Group=1 & TZ=0000000100000000 apply immediately
+                // Flush device user/access-control DB in RAM so Group=1 & TZ=0/0/0 apply immediately
                 $refreshXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                     . "<RefreshDB><ArgComKey>{$comKey}</ArgComKey></RefreshDB>";
                 $soapClient->__doRequest($refreshXml, $location, '', SOAP_1_1);

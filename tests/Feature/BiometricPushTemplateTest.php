@@ -319,6 +319,22 @@ test('pushing user with TZ=0 for existing user whose name and privilege are iden
     expect($cmdsSource[0]['command'])->toContain('TZ=0000000000000000');
 });
 
+test('getrequest runtime safeguard rewrites stale queued TZ=0000000100000000 and TZ=1 commands to TZ=0000000000000000', function () {
+    $cmdService = app(\App\Services\DeviceCommandService::class);
+    $cmdService->queueCommand('SN_STALE_TZ', "DATA USER PIN=2812\tPIN2=2812\tName=Test\tPri=0\tPasswd=\tCard=0\tGrp=1\tTZ=0000000100000000");
+    $cmdService->queueCommand('SN_STALE_TZ', "DATA USER PIN=2813\tPIN2=2813\tName=Test2\tPri=0\tPasswd=\tCard=0\tGrp=1\tTZ=1");
+
+    $response = $this->get('/iclock/getrequest?SN=SN_STALE_TZ');
+    $response->assertStatus(200);
+
+    $body = $response->getContent();
+    expect($body)->toContain("PIN=2812")
+        ->and($body)->toContain("PIN=2813")
+        ->and($body)->not->toContain("TZ=0000000100000000")
+        ->and($body)->not->toContain("\tTZ=1")
+        ->and(substr_count($body, "TZ=0000000000000000"))->toBe(2);
+});
+
 test('new unknown device connecting via ADMS is automatically registered in devices table with serial number and IP', function () {
     $newSn = 'ZKT_BRAND_NEW_9999';
     $ip = '192.168.1.99';
