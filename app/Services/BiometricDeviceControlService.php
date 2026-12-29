@@ -60,14 +60,16 @@ class BiometricDeviceControlService
     }
 
     /**
-     * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>.
+     * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>,
+     * then enforce the unmasked binary TUser.Group = 0x01 & TUser.TimeZones = 0/0/0/0 over UDP.
+     *
      * Hardware-verified against ZKTeco uFace202 Plus (ZMM720_TFT) and uFace800 (ZMM220_TFT):
-     *   - SOAP <TZ1> maps to TimeZones[0] (UseOwnTZ: 0 = inherit Group 1's 24/7 TZ #1)
-     *   - SOAP <TZ2> maps to TimeZones[1] (Personal TZ1: 0 when inheriting Group 1)
-     *   - SOAP <TZ3> maps to TimeZones[2] (Personal TZ2: 0)
-     * Sending <TZ1>1</TZ1><TZ2>0</TZ2> sets UseOwnTZ=1 & PersonalTZ1=0, causing "Invalid time period"!
-     * Matching ADMS TZ=0000000000000000 with <TZ1>0</TZ1><TZ2>0</TZ2><TZ3>0</TZ3> keeps SOAP & ADMS 100% identical.
-     * Also preserves any existing internal <PIN> mapped to <PIN2> and calls <RefreshDB> immediately.
+     *   - SOAP <SetUserInfo> with <TZ1>0</TZ1><TZ2>0</TZ2><TZ3>0</TZ3> sets bit 7 of TUser.Group
+     *     (USERGRP = 0x81 = 129), which causes "Invalid time period" while SOAP <GetUserInfo> masks
+     *     bit 7 (0x81 & 0x7F = 1) and falsely reports <Group>1</Group>!
+     *   - Sending <TZ1>0</TZ1><TZ2>1</TZ2><TZ3>0</TZ3> in SOAP followed by UDP CMD_USERGRP_WRQ (22)
+     *     Group=0x01 + CMD_USERTZ_WRQ (24) [0,0,0,0] + CMD_REFRESHDATA (1013) + SOAP <RefreshDB>
+     *     guarantees USERGRP = 0x01 (clears bit 7) and USERTZ = 0000000000000000 immediately.
      */
     public function setUserInfoWithoutDelete(Devices|array $device, string $pin, string $name, int $privilege = 0): bool
     {
@@ -98,12 +100,14 @@ class BiometricDeviceControlService
             // Resolve existing internal <PIN> if the user already exists under <PIN2> so we update in-place
             // without creating a duplicate internal record or detaching existing fingerprint templates.
             $internalPin = $pin;
+            $foundExistingInternal = false;
             try {
                 $lookupXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                     . "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$pin}</PIN></Arg></GetUserInfo>";
                 $lookupResp = (string) $soapClient->__doRequest($lookupXml, $location, '', SOAP_1_1);
                 if (preg_match('/<PIN>(\d+)<\/PIN>/', $lookupResp, $pinMatch) && (int) $pinMatch[1] > 0) {
                     $internalPin = $pinMatch[1];
+                    $foundExistingInternal = true;
                 }
             } catch (\Throwable) {
             }
@@ -117,13 +121,31 @@ class BiometricDeviceControlService
                 . "<Privilege>{$devPriv}</Privilege>"
                 . "<Card>0</Card>"
                 . "<PIN2>{$pin}</PIN2>"
-                . "<TZ1>0</TZ1><TZ2>0</TZ2><TZ3>0</TZ3>"
+                . "<TZ1>0</TZ1><TZ2>1</TZ2><TZ3>0</TZ3>"
                 . "</Arg></SetUserInfo>";
 
             $resp = $soapClient->__doRequest($xml, $location, '', SOAP_1_1);
 
             if (!empty($resp)) {
-                // Flush device user/access-control DB in RAM so Group=1 & TZ=0/0/0 apply immediately
+                // If user was newly created, resolve their newly assigned internal <PIN> for binary UDP Group/TZ write
+                if (!$foundExistingInternal) {
+                    try {
+                        $postLookupXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                            . "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$pin}</PIN></Arg></GetUserInfo>";
+                        $postLookupResp = (string) $soapClient->__doRequest($postLookupXml, $location, '', SOAP_1_1);
+                        if (preg_match('/<PIN>(\d+)<\/PIN>/', $postLookupResp, $pinMatch) && (int) $pinMatch[1] > 0) {
+                            $internalPin = $pinMatch[1];
+                        }
+                    } catch (\Throwable) {
+                    }
+                }
+
+                // Directly clear bit 7 (0x80) on TUser.Group via authenticated UDP (USERGRP = 0x01, USERTZ = 0/0/0/0)
+                if ((int) $internalPin > 0) {
+                    $this->setUserGroupAndTzViaUdp($device, (int) $internalPin, 1);
+                }
+
+                // Flush device user/access-control DB in RAM so Group=0x01 & TZ=0/0/0 apply immediately
                 $refreshXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                     . "<RefreshDB><ArgComKey>{$comKey}</ArgComKey></RefreshDB>";
                 $soapClient->__doRequest($refreshXml, $location, '', SOAP_1_1);
@@ -137,6 +159,215 @@ class BiometricDeviceControlService
 
             return false;
         }
+    }
+
+    /**
+     * Read the unmasked binary TUser.Group byte via authenticated UDP CMD_USERGRP_RRQ (21).
+     * Needed because SOAP <GetUserInfo> masks off bit 7 (0x81 & 0x7F = 1), hiding Grp=129 (0x81)
+     * which causes "Invalid time period" on uFace202 Plus (ZMM720_TFT) terminals.
+     */
+    public function readUserGroupViaUdp(Devices|array $device, int $internalPin, int $timeout = 2): ?int
+    {
+        if (app()->runningUnitTests() || $internalPin <= 0 || !function_exists('socket_create')) {
+            return null;
+        }
+
+        $ip = is_array($device) ? (string) ($device['ip_address'] ?? '') : (string) ($device->ip_address ?? '');
+        $port = (int) (is_array($device) ? ($device['udp_port'] ?? 4370) : ($device->udp_port ?: 4370));
+        $comKey = (int) (is_array($device) ? ($device['com_key'] ?? 0) : ($device->com_key ?? 0));
+
+        if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1') {
+            return null;
+        }
+
+        $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
+        if (!$sock) {
+            return null;
+        }
+
+        try {
+            $sec = max(1, $timeout);
+            socket_set_option($sock, SOL_SOCKET, SO_RCVTIMEO, ['sec' => $sec, 'usec' => 0]);
+            socket_set_option($sock, SOL_SOCKET, SO_SNDTIMEO, ['sec' => $sec, 'usec' => 0]);
+
+            $conn = $this->zkUdpConnectAndAuth($sock, $ip, $port, $comKey);
+            if ($conn === null) {
+                return null;
+            }
+
+            $sessionId = $conn['session'];
+            $replyId = $conn['reply'];
+
+            // CMD_USERGRP_RRQ = 21
+            $res = $this->zkUdpExchange($sock, $ip, $port, 21, $sessionId, $replyId, pack('V', $internalPin));
+            $groupByte = null;
+            if ($res !== null && $res['cmd'] === 2000 && strlen($res['data']) >= 1) {
+                $groupByte = ord($res['data'][0]);
+            }
+
+            // CMD_EXIT = 1001
+            $this->zkUdpExchange($sock, $ip, $port, 1001, $sessionId, $replyId);
+
+            return $groupByte;
+        } catch (\Throwable) {
+            return null;
+        } finally {
+            @socket_close($sock);
+        }
+    }
+
+    /**
+     * Write the unmasked binary TUser.Group (0x01) and TUser.TimeZones ([0,0,0,0]) via authenticated UDP
+     * CMD_USERGRP_WRQ (22) + CMD_USERTZ_WRQ (24) + CMD_REFRESHDATA (1013).
+     * Clears bit 7 (0x80 -> Grp=129) that SOAP <SetUserInfo> can leave set on uFace202 Plus terminals.
+     */
+    public function setUserGroupAndTzViaUdp(Devices|array $device, int $internalPin, int $group = 1, int $timeout = 2): bool
+    {
+        if (app()->runningUnitTests() || $internalPin <= 0 || !function_exists('socket_create')) {
+            return false;
+        }
+
+        $ip = is_array($device) ? (string) ($device['ip_address'] ?? '') : (string) ($device->ip_address ?? '');
+        $port = (int) (is_array($device) ? ($device['udp_port'] ?? 4370) : ($device->udp_port ?: 4370));
+        $comKey = (int) (is_array($device) ? ($device['com_key'] ?? 0) : ($device->com_key ?? 0));
+
+        if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1') {
+            return false;
+        }
+
+        $sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
+        if (!$sock) {
+            return false;
+        }
+
+        try {
+            $sec = max(1, $timeout);
+            socket_set_option($sock, SOL_SOCKET, SO_RCVTIMEO, ['sec' => $sec, 'usec' => 0]);
+            socket_set_option($sock, SOL_SOCKET, SO_SNDTIMEO, ['sec' => $sec, 'usec' => 0]);
+
+            $conn = $this->zkUdpConnectAndAuth($sock, $ip, $port, $comKey);
+            if ($conn === null) {
+                return false;
+            }
+
+            $sessionId = $conn['session'];
+            $replyId = $conn['reply'];
+
+            // CMD_USERGRP_WRQ = 22 (4-byte internal PIN + 4-byte Group ID = 1, clears bit 7 0x80)
+            $grpRes = $this->zkUdpExchange($sock, $ip, $port, 22, $sessionId, $replyId, pack('VV', $internalPin, $group));
+            // CMD_USERTZ_WRQ = 24 (4-byte internal PIN + 4 x uint16 TimeZones = [0,0,0,0] -> inherit Group 1 24/7)
+            $tzRes = $this->zkUdpExchange($sock, $ip, $port, 24, $sessionId, $replyId, pack('Vvvvv', $internalPin, 0, 0, 0, 0));
+            // CMD_REFRESHDATA = 1013
+            $this->zkUdpExchange($sock, $ip, $port, 1013, $sessionId, $replyId);
+            // CMD_EXIT = 1001
+            $this->zkUdpExchange($sock, $ip, $port, 1001, $sessionId, $replyId);
+
+            return ($grpRes !== null && $grpRes['cmd'] === 2000) || ($tzRes !== null && $tzRes['cmd'] === 2000);
+        } catch (\Throwable $e) {
+            Log::channel('device_logs')->warning("BiometricDeviceControlService::setUserGroupAndTzViaUdp failed for {$ip}: {$e->getMessage()}");
+
+            return false;
+        } finally {
+            @socket_close($sock);
+        }
+    }
+
+    /**
+     * Establish an authenticated ZKTeco UDP session (CMD_CONNECT=1000 + optional CMD_AUTH=1102).
+     *
+     * @return array{session: int, reply: int}|null
+     */
+    private function zkUdpConnectAndAuth($sock, string $ip, int $port, int $comKey): ?array
+    {
+        $replyId = 0;
+        $connRes = $this->zkUdpExchange($sock, $ip, $port, 1000, 0, $replyId);
+        if ($connRes === null) {
+            return null;
+        }
+
+        $sessionId = $connRes['session'];
+
+        // CMD_ACK_UNAUTH = 2005 -> authenticate with com_key
+        if ($connRes['cmd'] === 2005) {
+            $authPayload = pack('V', $this->computeZkAuthKey($comKey, $sessionId));
+            $authRes = $this->zkUdpExchange($sock, $ip, $port, 1102, $sessionId, $replyId, $authPayload);
+            if ($authRes === null) {
+                return null;
+            }
+        }
+
+        return ['session' => $sessionId, 'reply' => $replyId];
+    }
+
+    /**
+     * Send one ZKTeco UDP packet and parse its response header + payload.
+     *
+     * @return array{cmd: int, session: int, reply: int, data: string}|null
+     */
+    private function zkUdpExchange($sock, string $ip, int $port, int $cmd, int $sessionId, int &$replyId, string $data = ''): ?array
+    {
+        $pkt = $this->buildZkUdpPacket($cmd, $sessionId, $replyId, $data);
+        if (@socket_sendto($sock, $pkt, strlen($pkt), 0, $ip, $port) === false) {
+            return null;
+        }
+
+        $resp = '';
+        $from = '';
+        $fromPort = 0;
+        $bytes = @socket_recvfrom($sock, $resp, 4096, 0, $from, $fromPort);
+        if ($bytes === false || strlen($resp) < 8) {
+            return null;
+        }
+
+        $hdr = unpack('vcmd/vchk/vsid/vrid', substr($resp, 0, 8));
+        $replyId = ($hdr['rid'] + 1) & 0xFFFF;
+
+        return [
+            'cmd' => (int) $hdr['cmd'],
+            'session' => (int) $hdr['sid'],
+            'reply' => (int) $hdr['rid'],
+            'data' => substr($resp, 8),
+        ];
+    }
+
+    private function buildZkUdpPacket(int $cmd, int $sessionId, int $replyId, string $data = ''): string
+    {
+        $raw = pack('vvvv', $cmd, 0, $sessionId, $replyId) . $data;
+        $len = strlen($raw);
+        $sum = 0;
+        for ($i = 0; $i + 1 < $len; $i += 2) {
+            $sum += unpack('v', substr($raw, $i, 2))[1];
+            if ($sum > 65535) {
+                $sum -= 65535;
+            }
+        }
+        if ($len % 2 === 1) {
+            $sum += ord($raw[$len - 1]);
+            if ($sum > 65535) {
+                $sum -= 65535;
+            }
+        }
+        $chk = (~$sum) & 0xFFFF;
+
+        return pack('vvvv', $cmd, $chk, $sessionId, $replyId) . $data;
+    }
+
+    private function computeZkAuthKey(int $key, int $sessionId, int $ticks = 50): int
+    {
+        $k = 0;
+        for ($i = 0; $i < 32; $i++) {
+            $k = (($k << 1) | (($key >> $i) & 1)) & 0xFFFFFFFF;
+        }
+        $k = ($k + $sessionId) & 0xFFFFFFFF;
+        $k = unpack('V', pack('N', $k))[1];
+        $k ^= 0x5A4B534F; // "ZKSO"
+        $k = ((($k & 0xFFFF) << 16) | (($k >> 16) & 0xFFFF)) & 0xFFFFFFFF;
+        $b = $ticks & 0xFF;
+
+        return ((($k >> 24) & 0xFF ^ $b) << 24)
+            | ($b << 16)
+            | ((($k >> 8) & 0xFF ^ $b) << 8)
+            | (($k & 0xFF) ^ $b);
     }
 
     /**
@@ -708,6 +939,14 @@ class BiometricDeviceControlService
                 }
                 if (preg_match('/<TZ2>(-?\d+)<\/TZ2>/', $uBody, $m)) {
                     $tz2 = (int) $m[1];
+                }
+            }
+
+            if ($userExists && $group === 1 && $devicePin1 !== null && $devicePin1 > 0) {
+                // SOAP <GetUserInfo> masks bit 7 (0x81 & 0x7F = 1), so verify unmasked binary USERGRP over UDP
+                $rawUdpGroup = $this->readUserGroupViaUdp($dev, $devicePin1, 1);
+                if ($rawUdpGroup !== null && $rawUdpGroup !== 1) {
+                    $group = $rawUdpGroup;
                 }
             }
 

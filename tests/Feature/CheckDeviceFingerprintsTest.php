@@ -236,10 +236,11 @@ test('BiometricSyncService::isValidSoapTimeZones accepts valid 24/7 states and r
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 1))->toBeTrue();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 1, 1))->toBeTrue();
 
-    // Invalid: old broken TZ=1 (1/0), misparsed ADMS TZ=0000000100000000 (0/64), or wrong Group
+    // Invalid: old broken TZ=1 (1/0), misparsed ADMS TZ=0000000100000000 (0/64), or wrong/bit-7-set Group (0, 129/0x81)
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 1, 0))->toBeFalse();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 64))->toBeFalse();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(0, 0, 0))->toBeFalse();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(129, 0, 0))->toBeFalse();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(129, 0, 1))->toBeFalse();
 });
 

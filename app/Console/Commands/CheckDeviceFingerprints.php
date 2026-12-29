@@ -894,13 +894,25 @@ class CheckDeviceFingerprints extends Command
         $group = (int)($userRow['Group'] ?? 1);
         $tz1 = (int)($userRow['TZ1'] ?? 0);
         $tz2 = (int)($userRow['TZ2'] ?? 0);
+        $devicePin1 = isset($userRow['PIN']) ? (int)$userRow['PIN'] : null;
+
+        // SOAP <GetUserInfo> masks bit 7 of TUser.Group (0x81 & 0x7F = 1), hiding Grp=129 (0x81)
+        // which causes "Invalid time period" on uFace202 Plus (ZMM720_TFT). Verify via UDP CMD_USERGRP_RRQ (21).
+        if ($group === 1 && $devicePin1 !== null && $devicePin1 > 0) {
+            try {
+                $rawUdpGroup = app(\App\Services\BiometricDeviceControlService::class)
+                    ->readUserGroupViaUdp($device, $devicePin1, 1);
+                if ($rawUdpGroup !== null && $rawUdpGroup !== 1) {
+                    $group = $rawUdpGroup;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
         // Hardware-verified on uFace202 Plus (ZMM720_TFT) & uFace800 (ZMM220_TFT):
-        // SOAP <TZ1> is UseOwnTZ (0=Group 1 24/7, 1=Personal) and <TZ2> is Personal TZ1 (1=24/7).
-        // Valid: Grp=1 with TZ:0/0 (ADMS TZ=0000000000000000), TZ:0/1 (SOAP), or TZ:1/1.
-        // Invalid: TZ:1/0 (old TZ=1 -> "Invalid time period"), TZ:0/64 (misparsed ADMS TZ), or Grp!=1.
+        // Group must be unmasked 0x01 (NOT 0x81/129!) and TZ must be 0/0, 0/1, or 1/1.
         $isTimezoneValid = \App\Services\BiometricSyncService::isValidSoapTimeZones($group, $tz1, $tz2);
 
-        $devicePin1 = isset($userRow['PIN']) ? (int)$userRow['PIN'] : null;
         $tzTag = $isTimezoneValid ? "<fg=green>Grp:{$group} TZ:{$tz1}/{$tz2}</>" : "<fg=red;options=bold>Grp:{$group} TZ:{$tz1}/{$tz2} (INVALID)</>";
         $pinTag = ($devicePin1 && $devicePin1 !== $pin) ? " <fg=gray>IntPIN:{$devicePin1}</>" : '';
         $userDisplay = "<fg=green>YES</>{$pinTag} ({$userRoleLabel}, {$tzTag})";
