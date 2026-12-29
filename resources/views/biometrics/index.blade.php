@@ -230,14 +230,30 @@
                     </div>
                 </div>
 
-                <!-- Right Filters: Filter By Date + Advance Options -->
+                <!-- Right Filters: Filter By Date + Date & Time Updated + Advance Options -->
                 <div class="flex flex-wrap items-center gap-3">
                     <div class="flex items-center gap-2">
-                        <label for="filterDateInput" class="text-xs font-medium themed-text-muted whitespace-nowrap">Filter By Date:</label>
+                        <label for="filterDateInput" class="text-xs font-medium themed-text-muted whitespace-nowrap">Date Registered:</label>
                         <div class="relative flex items-center">
                             <input id="filterDateInput" type="date"
                                 class="px-3 py-1.5 rounded-lg text-sm themed-input transition" />
-                            <button id="clearDateBtn" type="button" class="hidden ml-1.5 text-xs text-rose-500 hover:text-rose-600 font-semibold" title="Clear date filter">
+                            <button id="clearDateBtn" type="button" class="hidden ml-1.5 text-xs text-rose-500 hover:text-rose-600 font-semibold" title="Clear date registered filter">
+                                <i class="fas fa-times-circle"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <label for="filterUpdatedDateInput" class="text-xs font-medium themed-text-muted whitespace-nowrap">Date &amp; Time Updated:</label>
+                        <div class="relative flex items-center gap-1.5">
+                            <input id="filterUpdatedDateInput" type="date"
+                                aria-label="Filter by date updated"
+                                class="px-3 py-1.5 rounded-lg text-sm themed-input transition" />
+                            <input id="filterUpdatedTimeInput" type="time"
+                                aria-label="Filter by time updated (from)"
+                                title="Optional: filter records updated at or after this time"
+                                class="px-2.5 py-1.5 rounded-lg text-sm themed-input transition" />
+                            <button id="clearUpdatedDateBtn" type="button" class="hidden ml-0.5 text-xs text-rose-500 hover:text-rose-600 font-semibold" title="Clear date and time updated filter">
                                 <i class="fas fa-times-circle"></i>
                             </button>
                         </div>
@@ -339,12 +355,13 @@
                             <th class="py-3 px-3 min-w-[210px]">Registered Fingers</th>
                             <th class="py-3 px-3">Area</th>
                             <th class="py-3 px-3 w-44">Date and time registered</th>
+                            <th class="py-3 px-3 w-44">Date and time updated</th>
                             <th class="py-3 pl-3 pr-5 w-28 text-center">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="biometricsTableBody" class="divide-y themed-border text-sm">
                         <tr>
-                            <td colspan="7" class="py-14 text-center themed-text-muted">
+                            <td colspan="8" class="py-14 text-center themed-text-muted">
                                 <i class="fas fa-circle-notch fa-spin text-sky-500 text-xl mb-2"></i>
                                 <div class="text-xs font-medium">Loading employee biometric directory...</div>
                             </td>
@@ -867,6 +884,8 @@
             selectedRowIds: new Set(),
             search: '',
             filterDate: '',
+            filterUpdatedDate: '',
+            filterUpdatedTime: '',
             page: 1,
             rowsPerPage: 10,
             isLoading: true,
@@ -952,15 +971,24 @@
         }
 
         function formatDateDisplay(isoStr) {
-            if (!isoStr) return { formatted: '—', day: '' };
-            const d = new Date(isoStr);
-            if (isNaN(d.getTime())) return { formatted: '—', day: '' };
+            if (!isoStr) return { formatted: '—', timeFormatted: '', day: '', time: '' };
+            const normalized = typeof isoStr === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(isoStr)
+                ? isoStr.replace(' ', 'T')
+                : isoStr;
+            const d = new Date(normalized);
+            if (isNaN(d.getTime())) return { formatted: '—', timeFormatted: '', day: '', time: '' };
             const mm = String(d.getMonth() + 1).padStart(2, '0');
             const dd = String(d.getDate()).padStart(2, '0');
             const yyyy = d.getFullYear();
+            const hh24 = String(d.getHours()).padStart(2, '0');
+            const min = String(d.getMinutes()).padStart(2, '0');
+            const hours12 = d.getHours() % 12 || 12;
+            const ampm = d.getHours() >= 12 ? 'PM' : 'AM';
             return {
                 formatted: `${mm}/${dd}/${yyyy}`,
+                timeFormatted: `${String(hours12).padStart(2, '0')}:${min} ${ampm}`,
                 day: `${yyyy}-${mm}-${dd}`,
+                time: `${hh24}:${min}`,
             };
         }
 
@@ -1120,6 +1148,7 @@
                     })
                     .join(', ');
                 const dateMeta = formatDateDisplay(record.created_at);
+                const updatedMeta = formatDateDisplay(record.updated_at);
 
                 map.set(key, {
                     record,
@@ -1128,7 +1157,12 @@
                     hrblizId: record.hrbliz_biometric_id ?? null,
                     isAdmin: Number(record.privilege) === 1 || Number(record.privilege) === 14,
                     createdFormatted: dateMeta.formatted,
+                    createdTimeFormatted: dateMeta.timeFormatted,
                     createdDay: dateMeta.day,
+                    updatedFormatted: updatedMeta.formatted,
+                    updatedTimeFormatted: updatedMeta.timeFormatted,
+                    updatedDay: updatedMeta.day,
+                    updatedTime: updatedMeta.time,
                 });
             }
             state.bioLookupMap = map;
@@ -1172,7 +1206,7 @@
                 showToast(err.message || 'Failed to load biometric data.', 'error');
                 document.getElementById('biometricsTableBody').innerHTML = `
                     <tr>
-                        <td colspan="7" class="py-12 text-center text-rose-500 text-xs font-semibold">
+                        <td colspan="8" class="py-12 text-center text-rose-500 text-xs font-semibold">
                             <i class="fas fa-exclamation-triangle text-lg mb-2 block"></i>
                             ${escapeHtml(err.message)}
                         </td>
@@ -1190,11 +1224,19 @@
         function applyFiltersAndRender() {
             const q = state.search.trim().toLowerCase();
             const fDate = state.filterDate;
+            const fUpdatedDate = state.filterUpdatedDate;
+            const fUpdatedTime = state.filterUpdatedTime;
 
             state.filteredRows = state.registeredEmployees.filter((emp) => {
                 const entry = state.bioLookupMap.get(String(emp.biometric_id));
                 if (fDate) {
                     if (!entry || entry.createdDay !== fDate) return false;
+                }
+                if (fUpdatedDate) {
+                    if (!entry || entry.updatedDay !== fUpdatedDate) return false;
+                }
+                if (fUpdatedTime) {
+                    if (!entry || !entry.updatedTime || entry.updatedTime < fUpdatedTime) return false;
                 }
                 if (!q) return true;
                 return (
@@ -1227,7 +1269,7 @@
             if (total === 0) {
                 tbody.innerHTML = `
                     <tr>
-                        <td colspan="7" class="py-14 text-center themed-text-muted">
+                        <td colspan="8" class="py-14 text-center themed-text-muted">
                             <i class="fas fa-fingerprint text-2xl opacity-30 mb-2 block"></i>
                             <div class="text-xs font-medium">No employee biometric records found.</div>
                         </td>
@@ -1304,7 +1346,12 @@
                             ${escapeHtml(emp.area || '—')}
                         </td>
                         <td class="py-3 px-3 align-middle text-xs themed-text-secondary">
-                            ${escapeHtml(entry?.createdFormatted || '—')}
+                            <div>${escapeHtml(entry?.createdFormatted || '—')}</div>
+                            ${entry?.createdTimeFormatted ? `<div class="text-[11px] themed-text-muted mt-0.5">${escapeHtml(entry.createdTimeFormatted)}</div>` : ''}
+                        </td>
+                        <td class="py-3 px-3 align-middle text-xs themed-text-secondary">
+                            <div>${escapeHtml(entry?.updatedFormatted || '—')}</div>
+                            ${entry?.updatedTimeFormatted ? `<div class="text-[11px] themed-text-muted mt-0.5">${escapeHtml(entry.updatedTimeFormatted)}</div>` : ''}
                         </td>
                         <td class="py-3 pl-3 pr-5 align-middle">
                             <div class="flex items-center justify-center gap-1.5">
@@ -2256,6 +2303,34 @@
                 state.filterDate = '';
                 state.page = 1;
                 clearDateBtn.classList.add('hidden');
+                applyFiltersAndRender();
+            });
+
+            const filterUpdatedDateInput = document.getElementById('filterUpdatedDateInput');
+            const filterUpdatedTimeInput = document.getElementById('filterUpdatedTimeInput');
+            const clearUpdatedDateBtn = document.getElementById('clearUpdatedDateBtn');
+            const syncUpdatedClearBtn = () => {
+                clearUpdatedDateBtn.classList.toggle('hidden', !state.filterUpdatedDate && !state.filterUpdatedTime);
+            };
+            filterUpdatedDateInput.addEventListener('change', (e) => {
+                state.filterUpdatedDate = e.target.value;
+                state.page = 1;
+                syncUpdatedClearBtn();
+                applyFiltersAndRender();
+            });
+            filterUpdatedTimeInput.addEventListener('change', (e) => {
+                state.filterUpdatedTime = e.target.value;
+                state.page = 1;
+                syncUpdatedClearBtn();
+                applyFiltersAndRender();
+            });
+            clearUpdatedDateBtn.addEventListener('click', () => {
+                filterUpdatedDateInput.value = '';
+                filterUpdatedTimeInput.value = '';
+                state.filterUpdatedDate = '';
+                state.filterUpdatedTime = '';
+                state.page = 1;
+                syncUpdatedClearBtn();
                 applyFiltersAndRender();
             });
 
