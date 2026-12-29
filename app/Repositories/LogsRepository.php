@@ -38,12 +38,19 @@ class LogsRepository implements LogsRepositoryInterface
 
             $isHrbliz = isset($data['is_hrbliz'])
                 ? (bool)$data['is_hrbliz']
-                : ($device && (bool)$device->is_hrbliz);
+                : (($device && (bool)$device->is_hrbliz)
+                    || str_contains(strtoupper((string)($device?->device_name ?? $data['device_name'] ?? '')), 'HRBLIZ'));
 
             if (isset($data['raw_biometric_id'])) {
                 $rawPin = (int)$data['raw_biometric_id'];
                 $canonicalBiometricId = (int)$data['biometric_id'];
                 $matchedBio = Biometrics::where('biometric_id', $canonicalBiometricId)->first();
+                if (!$matchedBio) {
+                    $matchedBio = Biometrics::findByDevicePin($rawPin, $isHrbliz);
+                    if ($matchedBio && !empty($matchedBio->biometric_id)) {
+                        $canonicalBiometricId = (int)$matchedBio->biometric_id;
+                    }
+                }
             } else {
                 $inputPin = (int)$data['biometric_id'];
                 $rawPin = $inputPin;
@@ -78,7 +85,11 @@ class LogsRepository implements LogsRepositoryInterface
             }
 
             $employee = $this->getEmployeeNameAndStatus($canonicalBiometricId);
-            $employeeName = $employee['name'] ?? $matchedBio?->name ?? 'Unknown';
+            $empName = trim((string)($employee['name'] ?? ''));
+            $bioName = trim((string)($matchedBio?->name ?? ''));
+            $employeeName = ($empName !== '' && strtolower($empName) !== 'unknown')
+                ? $empName
+                : (($bioName !== '' && strtolower($bioName) !== 'unknown') ? $bioName : 'Unknown');
             $date_time = $data['dtr_date'] . ' ' . $data['dtr_time'];
 
             $logData = [
@@ -126,11 +137,19 @@ class LogsRepository implements LogsRepositoryInterface
 
             $isHrbliz = isset($data['is_hrbliz'])
                 ? (bool)$data['is_hrbliz']
-                : ($device && (bool)$device->is_hrbliz);
+                : (($device && (bool)$device->is_hrbliz)
+                    || str_contains(strtoupper((string)($device?->device_name ?? $data['device_name'] ?? '')), 'HRBLIZ'));
 
             if (isset($data['raw_biometric_id'])) {
+                $rawPin = (int)$data['raw_biometric_id'];
                 $canonicalBiometricId = (int)$data['biometric_id'];
                 $matchedBio = Biometrics::where('biometric_id', $canonicalBiometricId)->first();
+                if (!$matchedBio) {
+                    $matchedBio = Biometrics::findByDevicePin($rawPin, $isHrbliz);
+                    if ($matchedBio && !empty($matchedBio->biometric_id)) {
+                        $canonicalBiometricId = (int)$matchedBio->biometric_id;
+                    }
+                }
             } else {
                 $inputPin = (int)$data['biometric_id'];
                 $canonicalBiometricId = $inputPin;
@@ -153,7 +172,11 @@ class LogsRepository implements LogsRepositoryInterface
             }
 
             $employee = $this->getEmployeeNameAndStatus($canonicalBiometricId);
-            $employeeName = $employee['name'] ?? $matchedBio?->name ?? 'Unknown';
+            $empName = trim((string)($employee['name'] ?? ''));
+            $bioName = trim((string)($matchedBio?->name ?? ''));
+            $employeeName = ($empName !== '' && strtolower($empName) !== 'unknown')
+                ? $empName
+                : (($bioName !== '' && strtolower($bioName) !== 'unknown') ? $bioName : 'Unknown');
 
             $logData = [
                 'biometric_id' => $canonicalBiometricId,
@@ -192,12 +215,19 @@ class LogsRepository implements LogsRepositoryInterface
 
             $isHrbliz = isset($data['is_hrbliz'])
                 ? (bool)$data['is_hrbliz']
-                : ($device && (bool)$device->is_hrbliz);
+                : (($device && (bool)$device->is_hrbliz)
+                    || str_contains(strtoupper((string)($device?->device_name ?? $data['device_name'] ?? '')), 'HRBLIZ'));
 
             if (isset($data['raw_biometric_id'])) {
                 $rawPin = (int)$data['raw_biometric_id'];
                 $canonicalBiometricId = (int)$data['biometric_id'];
                 $matchedBio = Biometrics::where('biometric_id', $canonicalBiometricId)->first();
+                if (!$matchedBio) {
+                    $matchedBio = Biometrics::findByDevicePin($rawPin, $isHrbliz);
+                    if ($matchedBio && !empty($matchedBio->biometric_id)) {
+                        $canonicalBiometricId = (int)$matchedBio->biometric_id;
+                    }
+                }
             } else {
                 $inputPin = (int)$data['biometric_id'];
                 $rawPin = $inputPin;
@@ -210,7 +240,11 @@ class LogsRepository implements LogsRepositoryInterface
             }
 
             $employee = $this->getEmployeeNameAndStatus($canonicalBiometricId);
-            $employeeName = $employee['name'] ?? $matchedBio?->name ?? 'Unknown';
+            $empName = trim((string)($employee['name'] ?? ''));
+            $bioName = trim((string)($matchedBio?->name ?? ''));
+            $employeeName = ($empName !== '' && strtolower($empName) !== 'unknown')
+                ? $empName
+                : (($bioName !== '' && strtolower($bioName) !== 'unknown') ? $bioName : 'Unknown');
 
             $logData = [
                 'biometric_id' => $canonicalBiometricId,
@@ -372,6 +406,22 @@ class LogsRepository implements LogsRepositoryInterface
 
         if (empty($name) && \Illuminate\Support\Facades\Schema::hasTable('biometrics')) {
             $name = Biometrics::where('biometric_id', $biometricId)->value('name');
+            if ((empty($name) || strtolower(trim((string)$name)) === 'unknown')
+                && \Illuminate\Support\Facades\Schema::hasColumn('biometrics', 'hrbliz_biometric_id')) {
+                $hrblizBio = Biometrics::where('hrbliz_biometric_id', $biometricId)->first();
+                if ($hrblizBio) {
+                    if (!empty($hrblizBio->biometric_id) && (int)$hrblizBio->biometric_id !== $biometricId) {
+                        $canonicalResult = $this->getEmployeeNameAndStatus((int)$hrblizBio->biometric_id);
+                        if (!empty($canonicalResult['name'])) {
+                            $name = $canonicalResult['name'];
+                            $isExternal = $canonicalResult['is_external'];
+                        }
+                    }
+                    if (empty($name) && !empty($hrblizBio->name)) {
+                        $name = $hrblizBio->name;
+                    }
+                }
+            }
         }
 
         return [

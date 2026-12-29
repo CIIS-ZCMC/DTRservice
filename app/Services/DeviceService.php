@@ -718,7 +718,8 @@ class DeviceService
             }
 
             // Pre-fetch existing entries for fast O(1) deduplication
-            $isHrbliz = (bool)($device->is_hrbliz ?? false);
+            $isHrbliz = (bool)($device->is_hrbliz ?? false)
+                || (!empty($device->device_name) && str_contains(strtoupper($device->device_name), 'HRBLIZ'));
             $dates = array_unique(array_column($filteredRows, 'date'));
             $pins = array_unique(array_column($filteredRows, 'pin'));
             $existingKeys = [];

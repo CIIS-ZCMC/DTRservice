@@ -302,7 +302,7 @@ class LogsService
         $device = $requestDevice
             ?? (!empty($requestSn) ? Devices::where('serial_number', $requestSn)->first() : null)
             ?? $this->deviceRepository->findByIP($clientIp);
-        $isHrbliz = $device && (bool)$device->is_hrbliz;
+        $isHrbliz = $device && ((bool)$device->is_hrbliz || (!empty($device->device_name) && str_contains(strtoupper($device->device_name), 'HRBLIZ')));
         $rawPin = (int)$biometric_id;
         $targetPin = $rawPin;
 

@@ -191,6 +191,7 @@ class DeviceLogAlertController extends Controller
         }
 
         $logs = $stdLogs->concat($hrbLogs)->sortBy('date_time')->values();
+        $bioLookup = $this->buildBiometricLookupForLogs($logs);
 
         $entries = [];
         foreach ($logs as $log) {
@@ -198,7 +199,7 @@ class DeviceLogAlertController extends Controller
             $isHrbliz = ($log instanceof DeviceLogsHrbliz) || (!empty($log->device_name) && str_contains(strtoupper($log->device_name), 'HRBLIZ'));
             $entries[] = [
                 'biometric_id' => (string) $log->biometric_id,
-                'name' => $log->name ?? '',
+                'name' => $this->resolveLogName((string) $log->biometric_id, $log->name, (bool) $isHrbliz, $bioLookup),
                 'dtr_date' => $log->dtr_date,
                 'dtr_time' => $time,
                 'dtr_type' => (string) ($log->status ?? ''),
@@ -251,6 +252,15 @@ class DeviceLogAlertController extends Controller
                 ];
             }
             fclose($handle);
+        }
+
+        if (!empty($parsed)) {
+            $bioLookup = $this->buildBiometricLookupForLogs($parsed);
+            foreach ($parsed as &$row) {
+                $isHrbliz = !empty($row['device_name']) && str_contains(strtoupper($row['device_name']), 'HRBLIZ');
+                $row['name'] = $this->resolveLogName((string) $row['biometric_id'], $row['name'], $isHrbliz, $bioLookup);
+            }
+            unset($row);
         }
 
         return response()->json([
@@ -368,6 +378,12 @@ class DeviceLogAlertController extends Controller
             $logs = $stdLogs->concat($hrbLogs)
                 ->sortBy(fn($x) => $x->dtr_date . ' ' . $x->date_time)
                 ->values();
+
+            $bioLookup = $this->buildBiometricLookupForLogs($logs);
+            foreach ($logs as $log) {
+                $isHrbliz = ($log instanceof DeviceLogsHrbliz) || (!empty($log->device_name) && str_contains(strtoupper($log->device_name), 'HRBLIZ'));
+                $log->name = $this->resolveLogName((string) $log->biometric_id, $log->name, (bool) $isHrbliz, $bioLookup);
+            }
         }
 
         $dateLabel = 'All Dates';
@@ -503,13 +519,15 @@ class DeviceLogAlertController extends Controller
             ->sortBy(fn($x) => $x->dtr_date . ' ' . $x->date_time)
             ->values();
 
+        $bioLookup = $this->buildBiometricLookupForLogs($logs);
+
         $entries = [];
         foreach ($logs as $log) {
             $time = $log->date_time ? substr($log->date_time, 11, 8) : '';
             $isHrbliz = ($log instanceof DeviceLogsHrbliz) || (!empty($log->device_name) && str_contains(strtoupper($log->device_name), 'HRBLIZ'));
             $entries[] = [
                 'biometric_id' => (string) $log->biometric_id,
-                'name' => $log->name ?? '',
+                'name' => $this->resolveLogName((string) $log->biometric_id, $log->name, (bool) $isHrbliz, $bioLookup),
                 'dtr_date' => $log->dtr_date,
                 'dtr_time' => $time,
                 'dtr_type' => (string) ($log->status ?? ''),
@@ -849,6 +867,14 @@ class DeviceLogAlertController extends Controller
             }
 
             usort($entries, fn($a, $b) => strcmp($a['dtr_date'] . ' ' . $a['dtr_time'], $b['dtr_date'] . ' ' . $b['dtr_time']));
+
+            if (!empty($entries)) {
+                $bioLookup = $this->buildBiometricLookupForLogs($entries);
+                foreach ($entries as &$entry) {
+                    $entry['name'] = $this->resolveLogName((string) $entry['biometric_id'], $entry['name'], (bool) $entry['is_hrbliz'], $bioLookup);
+                }
+                unset($entry);
+            }
         } else {
             $queryStd = DeviceLogs::query();
             $queryHrb = \Illuminate\Support\Facades\Schema::hasTable('device_logs_hrbliz')
@@ -884,12 +910,14 @@ class DeviceLogAlertController extends Controller
                 $logs = $logs->take($maxLimit);
             }
 
+            $bioLookup = $this->buildBiometricLookupForLogs($logs);
+
             foreach ($logs as $log) {
                 $time = $log->date_time ? substr($log->date_time, 11, 8) : '';
                 $isHrbliz = ($log instanceof DeviceLogsHrbliz) || (!empty($log->device_name) && str_contains(strtoupper($log->device_name), 'HRBLIZ'));
                 $entries[] = [
                     'biometric_id' => (string) $log->biometric_id,
-                    'name' => $log->name ?? '',
+                    'name' => $this->resolveLogName((string) $log->biometric_id, $log->name, (bool) $isHrbliz, $bioLookup),
                     'dtr_date' => $log->dtr_date,
                     'dtr_time' => $time,
                     'dtr_type' => (string) ($log->status ?? ''),
@@ -1027,6 +1055,12 @@ class DeviceLogAlertController extends Controller
             $logs = $stdLogs->concat($hrbLogs);
         }
 
+        $bioLookup = $this->buildBiometricLookupForLogs($logs);
+        foreach ($logs as $log) {
+            $isHrbliz = ($log instanceof DeviceLogsHrbliz) || (!empty($log->is_hrbliz)) || str_contains(strtoupper($log->device_name ?? ''), 'HRBLIZ');
+            $log->name = $this->resolveLogName((string) ($log->biometric_id ?? ''), $log->name ?? '', (bool) $isHrbliz, $bioLookup);
+        }
+
         if ($localBio !== '' || $localName !== '' || $localDate !== '' || $localDevice !== '') {
             $logs = $logs->filter(function ($log) use ($localBio, $localName, $localDate, $localDevice) {
                 $bio = strtolower((string) ($log->biometric_id ?? ''));
@@ -1129,6 +1163,134 @@ class DeviceLogAlertController extends Controller
     }
 
     /**
+     * Batch-load Biometrics records for any logs whose stored name is missing or "Unknown".
+     * Resolves both canonical biometric_id and hrbliz_biometric_id in a single query.
+     *
+     * @param iterable $logs
+     * @return array{by_canonical: array<int, string>, by_hrbliz: array<int, string>}
+     */
+    private function buildBiometricLookupForLogs(iterable $logs): array
+    {
+        $lookup = [
+            'by_canonical' => [],
+            'by_hrbliz' => [],
+        ];
+
+        if (!\Illuminate\Support\Facades\Schema::hasTable('biometrics')) {
+            return $lookup;
+        }
+
+        $pinsToResolve = [];
+        foreach ($logs as $log) {
+            $storedName = is_array($log) ? ($log['name'] ?? '') : ($log->name ?? '');
+            $normalized = strtolower(trim((string) $storedName));
+            if ($normalized !== '' && $normalized !== 'unknown') {
+                continue;
+            }
+
+            $rawPin = is_array($log) ? ($log['biometric_id'] ?? null) : ($log->biometric_id ?? null);
+            if ($rawPin !== null && is_numeric($rawPin) && (int) $rawPin > 0) {
+                $pinsToResolve[(int) $rawPin] = true;
+            }
+        }
+
+        if (empty($pinsToResolve)) {
+            return $lookup;
+        }
+
+        $pins = array_keys($pinsToResolve);
+
+        $query = Biometrics::query()->where(function ($q) use ($pins) {
+            $q->whereIn('biometric_id', $pins);
+            if (\Illuminate\Support\Facades\Schema::hasColumn('biometrics', 'hrbliz_biometric_id')) {
+                $q->orWhereIn('hrbliz_biometric_id', $pins);
+            }
+        });
+
+        $relations = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('employee_profiles') && \Illuminate\Support\Facades\Schema::hasTable('personal_informations')) {
+            $relations[] = 'employeeProfile.personalInformation';
+        }
+        if (\Illuminate\Support\Facades\Schema::hasTable('external_employees')) {
+            $relations[] = 'externalProfile';
+        }
+        if (!empty($relations)) {
+            $query->with($relations);
+        }
+
+        $records = $query->get();
+
+        foreach ($records as $bio) {
+            $resolvedName = null;
+
+            if ($bio->relationLoaded('employeeProfile') && $bio->employeeProfile && $bio->employeeProfile->personalInformation) {
+                $pi = $bio->employeeProfile->personalInformation;
+                $fullName = trim(($pi->first_name ?? '') . ' ' . ($pi->last_name ?? ''));
+                if ($fullName !== '') {
+                    $resolvedName = $fullName;
+                }
+            }
+
+            if (empty($resolvedName) && $bio->relationLoaded('externalProfile') && $bio->externalProfile) {
+                $extName = trim(($bio->externalProfile->first_name ?? '') . ' ' . ($bio->externalProfile->last_name ?? ''));
+                if ($extName !== '') {
+                    $resolvedName = $extName;
+                }
+            }
+
+            if (empty($resolvedName) && !empty($bio->name) && strtolower(trim((string) $bio->name)) !== 'unknown') {
+                $resolvedName = trim((string) $bio->name);
+            }
+
+            if (empty($resolvedName)) {
+                continue;
+            }
+
+            if (!empty($bio->biometric_id)) {
+                $lookup['by_canonical'][(int) $bio->biometric_id] = $resolvedName;
+            }
+            if (!empty($bio->hrbliz_biometric_id)) {
+                $lookup['by_hrbliz'][(int) $bio->hrbliz_biometric_id] = $resolvedName;
+            }
+        }
+
+        return $lookup;
+    }
+
+    /**
+     * Resolve display name for a log row, falling back to Biometrics (hrbliz_biometric_id / biometric_id)
+     * whenever the stored log name is empty or "Unknown".
+     */
+    private function resolveLogName(string $biometricId, ?string $storedName, bool $isHrbliz, array $bioLookup): string
+    {
+        $trimmed = trim((string) ($storedName ?? ''));
+        if ($trimmed !== '' && strtolower($trimmed) !== 'unknown') {
+            return $trimmed;
+        }
+
+        if (is_numeric($biometricId) && (int) $biometricId > 0) {
+            $intPin = (int) $biometricId;
+            if ($isHrbliz) {
+                if (isset($bioLookup['by_hrbliz'][$intPin])) {
+                    return $bioLookup['by_hrbliz'][$intPin];
+                }
+                if (isset($bioLookup['by_canonical'][$intPin])) {
+                    return $bioLookup['by_canonical'][$intPin];
+                }
+            } else {
+                if (isset($bioLookup['by_canonical'][$intPin])) {
+                    return $bioLookup['by_canonical'][$intPin];
+                }
+                if (isset($bioLookup['by_hrbliz'][$intPin])) {
+                    return $bioLookup['by_hrbliz'][$intPin];
+                }
+            }
+        }
+
+        return $trimmed;
+    }
+
+    /**
      * Resolve employee display name, designation, and employee_id from Biometrics
      */
     private function resolveEmployeeDetails(string $biometricId, string $fallbackName): array
@@ -1137,25 +1299,38 @@ class DeviceLogAlertController extends Controller
         $designation = null;
         $empId = '';
 
+        $findBiometric = function (array $with) use ($biometricId) {
+            $bio = Biometrics::where('biometric_id', $biometricId)->with($with)->first();
+            if (!$bio && \Illuminate\Support\Facades\Schema::hasColumn('biometrics', 'hrbliz_biometric_id')) {
+                $bio = Biometrics::where('hrbliz_biometric_id', $biometricId)->with($with)->first();
+            }
+            return $bio;
+        };
+
         if ((int) $biometricId >= 8000) {
-            $biometric = Biometrics::where('biometric_id', $biometricId)
-                ->with('externalProfile')
-                ->first();
+            $biometric = $findBiometric(['externalProfile']);
 
             if ($biometric && $biometric->externalProfile) {
                 $employeeName = trim(($biometric->externalProfile->first_name ?? '') . ' ' . ($biometric->externalProfile->last_name ?? '')) ?: $employeeName;
                 $designation = $biometric->externalProfile->department ?? null;
                 $empId = $biometric->externalProfile->employee_id ?? '';
+            } elseif ($biometric && !empty($biometric->name) && strtolower(trim((string) $biometric->name)) !== 'unknown') {
+                $employeeName = trim((string) $biometric->name);
             }
         } else {
-            $biometric = Biometrics::where('biometric_id', $biometricId)
-                ->with('employeeProfile.assignArea.department', 'employeeProfile.assignArea.section', 'employeeProfile.assignArea.unit', 'employeeProfile.assignArea.division', 'employeeProfile.personalInformation', 'externalProfile')
-                ->first();
+            $biometric = $findBiometric([
+                'employeeProfile.assignArea.department',
+                'employeeProfile.assignArea.section',
+                'employeeProfile.assignArea.unit',
+                'employeeProfile.assignArea.division',
+                'employeeProfile.personalInformation',
+                'externalProfile',
+            ]);
 
             if ($biometric && $biometric->employeeProfile) {
                 $employeeName = $biometric->employeeProfile->personalInformation
                     ? $biometric->employeeProfile->personalInformation->first_name . ' ' . $biometric->employeeProfile->personalInformation->last_name
-                    : $employeeName;
+                    : ($biometric->name ?: $employeeName);
                 $assignArea = $biometric->employeeProfile->assignArea;
                 if ($assignArea) {
                     if ($assignArea->department) {
@@ -1173,6 +1348,8 @@ class DeviceLogAlertController extends Controller
                 $employeeName = trim(($biometric->externalProfile->first_name ?? '') . ' ' . ($biometric->externalProfile->last_name ?? '')) ?: $employeeName;
                 $designation = $biometric->externalProfile->department ?? null;
                 $empId = $biometric->externalProfile->employee_id ?? '';
+            } elseif ($biometric && !empty($biometric->name) && strtolower(trim((string) $biometric->name)) !== 'unknown') {
+                $employeeName = trim((string) $biometric->name);
             }
         }
 
@@ -1209,6 +1386,20 @@ class DeviceLogAlertController extends Controller
             $isHrbliz = ($device && (bool)$device->is_hrbliz)
                 || (!empty($entry['is_hrbliz']))
                 || str_contains(strtoupper($deviceName), 'HRBLIZ');
+
+            if (is_numeric($biometricId)) {
+                $matchedBio = Biometrics::findByDevicePin((int) $biometricId, $isHrbliz);
+                if ($matchedBio) {
+                    if (!empty($matchedBio->biometric_id)) {
+                        $biometricId = (string) $matchedBio->biometric_id;
+                    }
+                    if ($name === '' || strtolower($name) === 'unknown') {
+                        if (!empty($matchedBio->name) && strtolower(trim((string) $matchedBio->name)) !== 'unknown') {
+                            $name = trim((string) $matchedBio->name);
+                        }
+                    }
+                }
+            }
 
             $existsStd = DeviceLogs::where('biometric_id', $biometricId)
                 ->where('date_time', $dateTime)
