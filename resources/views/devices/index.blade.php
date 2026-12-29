@@ -1301,6 +1301,7 @@
                             <optgroup label="Log Clearing & Storage Maintenance">
                                 <option value="devices:clear-logs">devices:clear-logs - Clear Terminal Attendance Memory (with Pre-Sync)</option>
                                 <option value="device-logs:prune">device-logs:prune - Prune Historical Database Records</option>
+                                <option value="logs:fix-hrbliz-unknown">logs:fix-hrbliz-unknown - Fix Unknown / Raw HRBLIZ Device Logs</option>
                             </optgroup>
                             <optgroup label="User & Finger Slot Deletion">
                                 <option value="biometrics:delete-user">biometrics:delete-user - Purge User Profile from Device(s) (Direct TAD & DB)</option>
@@ -3752,6 +3753,40 @@
                         </div>
                     `;
                     break;
+
+                case 'logs:fix-hrbliz-unknown':
+                    html = `
+                        <div class="space-y-2">
+                            <div class="text-xs font-bold themed-text-primary">Backfill Unknown / Raw HRBLIZ Device Logs</div>
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <div>
+                                    <label class="text-[11px] themed-text-muted">Exact Date (--date):</label>
+                                    <input type="date" id="opt_hrbfix_date" class="w-full themed-input rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="text-[11px] themed-text-muted">From Date (--from):</label>
+                                    <input type="date" id="opt_hrbfix_from" class="w-full themed-input rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="text-[11px] themed-text-muted">To Date (--to):</label>
+                                    <input type="date" id="opt_hrbfix_to" class="w-full themed-input rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="text-[11px] themed-text-muted">Target Table (--table):</label>
+                                <select id="opt_hrbfix_table" class="w-full themed-input rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                                    <option value="all" selected>All (device_logs_hrbliz &amp; device_logs)</option>
+                                    <option value="hrbliz">HRBLIZ Only (device_logs_hrbliz)</option>
+                                    <option value="standard">Standard Only (device_logs)</option>
+                                </select>
+                            </div>
+                            <label class="flex items-center gap-2 text-xs themed-text-secondary cursor-pointer">
+                                <input type="checkbox" id="opt_hrbfix_dry_run" class="rounded border-slate-400 dark:border-slate-600 text-blue-600 focus:ring-0" checked>
+                                <span>Dry Run (<code>--dry-run</code>) - Preview matched Unknown logs without modifying DB</span>
+                            </label>
+                        </div>
+                    `;
+                    break;
             }
 
             cmdDynamicOptions.innerHTML = html;
@@ -3939,6 +3974,21 @@
                     parts.push(`--older-than=${pruneDays}`);
                     if (document.getElementById('opt_prune_dry_run')?.checked) parts.push('--dry-run');
                     parts.push('--force');
+                    break;
+
+                case 'logs:fix-hrbliz-unknown':
+                    const hrbDate = document.getElementById('opt_hrbfix_date')?.value;
+                    const hrbFrom = document.getElementById('opt_hrbfix_from')?.value;
+                    const hrbTo = document.getElementById('opt_hrbfix_to')?.value;
+                    const hrbTable = document.getElementById('opt_hrbfix_table')?.value || 'all';
+                    if (hrbDate) {
+                        parts.push(`--date=${hrbDate}`);
+                    } else {
+                        if (hrbFrom) parts.push(`--from=${hrbFrom}`);
+                        if (hrbTo) parts.push(`--to=${hrbTo}`);
+                    }
+                    if (hrbTable !== 'all') parts.push(`--table=${hrbTable}`);
+                    if (document.getElementById('opt_hrbfix_dry_run')?.checked) parts.push('--dry-run');
                     break;
             }
 
@@ -4607,6 +4657,14 @@
                 case 'device-logs:prune':
                     params.older_than = document.getElementById('opt_prune_days')?.value || '365';
                     params.dry_run = document.getElementById('opt_prune_dry_run')?.checked;
+                    break;
+
+                case 'logs:fix-hrbliz-unknown':
+                    params.date = document.getElementById('opt_hrbfix_date')?.value || '';
+                    params.from = document.getElementById('opt_hrbfix_from')?.value || '';
+                    params.to = document.getElementById('opt_hrbfix_to')?.value || '';
+                    params.table = document.getElementById('opt_hrbfix_table')?.value || 'all';
+                    params.dry_run = document.getElementById('opt_hrbfix_dry_run')?.checked;
                     break;
             }
 

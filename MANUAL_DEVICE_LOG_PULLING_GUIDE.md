@@ -392,3 +392,36 @@ php artisan device-logs:prune --years=1 --chunk=5000 --archive --force
 }
 ```
 
+---
+
+## 10. Backfilling `Unknown` / Raw HRBLIZ Biometric ID Logs
+
+When attendance punches are pulled or pushed from an HRBLIZ terminal before an employee's `hrbliz_biometric_id` is mapped in `biometrics` (or before a terminal's `is_hrbliz` flag is enabled), those rows may be saved with `name = 'Unknown'` and the raw `hrbliz_biometric_id` instead of the canonical `biometric_id`.
+
+Use the `logs:fix-hrbliz-unknown` Artisan command (or select it in the `/devices` **Command Runner**) to safely backfill those rows once the mappings are in `biometrics`:
+
+```powershell
+# 1. Preview matching rows without modifying the database (Dry Run):
+php artisan logs:fix-hrbliz-unknown --dry-run
+
+# 2. Preview a specific date:
+php artisan logs:fix-hrbliz-unknown --date=2026-12-28 --dry-run
+
+# 3. Backfill all Unknown logs across device_logs_hrbliz and device_logs:
+php artisan logs:fix-hrbliz-unknown
+
+# 4. Backfill a specific date or date range:
+php artisan logs:fix-hrbliz-unknown --date=2026-12-28
+php artisan logs:fix-hrbliz-unknown --from=2026-12-01 --to=2026-12-31
+
+# 5. Target only one table (all | hrbliz | standard):
+php artisan logs:fix-hrbliz-unknown --table=hrbliz
+```
+
+### What `logs:fix-hrbliz-unknown` Does:
+- Scans **only** rows where `name` is `Unknown` or empty (already-resolved rows are untouched).
+- For HRBLIZ logs (`device_logs_hrbliz` and `HRBLIZ` devices in `device_logs`), matches `biometrics.hrbliz_biometric_id` (falling back to `biometrics.biometric_id`) and updates both `biometric_id` (canonical ID) and `name`.
+- For standard logs in `device_logs`, matches `biometrics.biometric_id` and updates `name`.
+- Automatically removes duplicate `Unknown` rows if the canonical `(biometric_id, date_time)` already exists in the same table.
+
+

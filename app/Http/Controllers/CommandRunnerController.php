@@ -157,6 +157,16 @@ class CommandRunnerController extends Controller
             'device_requirement' => 'none',
             'danger_level' => 'danger',
         ],
+        'logs:fix-hrbliz-unknown' => [
+            'name' => 'logs:fix-hrbliz-unknown',
+            'title' => 'Fix Unknown / Raw HRBLIZ Device Logs',
+            'category' => 'Log Recovery & Pull',
+            'guide' => 'MANUAL_DEVICE_LOG_PULLING_GUIDE.md',
+            'description' => 'Backfill Unknown or raw HRBLIZ biometric IDs in device_logs_hrbliz and device_logs to canonical biometric_id and employee name using biometrics mappings.',
+            'pin_requirement' => 'none',
+            'device_requirement' => 'none',
+            'danger_level' => 'safe',
+        ],
     ];
 
     /**
@@ -820,6 +830,27 @@ class CommandRunnerController extends Controller
 
                 if (!empty($params['older_than'])) {
                     $artisanParams['--older-than'] = (int)$params['older_than'];
+                }
+
+                if (!empty($params['dry_run'])) {
+                    $artisanParams['--dry-run'] = true;
+                }
+                break;
+
+            case 'logs:fix-hrbliz-unknown':
+                if (!empty($params['date'])) {
+                    $artisanParams['--date'] = $params['date'];
+                } else {
+                    if (!empty($params['from'])) {
+                        $artisanParams['--from'] = $params['from'];
+                    }
+                    if (!empty($params['to'])) {
+                        $artisanParams['--to'] = $params['to'];
+                    }
+                }
+
+                if (!empty($params['table']) && in_array($params['table'], ['all', 'hrbliz', 'standard'], true)) {
+                    $artisanParams['--table'] = $params['table'];
                 }
 
                 if (!empty($params['dry_run'])) {

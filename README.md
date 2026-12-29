@@ -47,6 +47,8 @@ If logs were missed by the server or an offline/misconfigured terminal needs its
 | `php artisan devices:clear-logs --dry-run` | Simulate device memory clear and test pre-sync verification |
 | `php artisan device-logs:prune --years=1` | Prune database punch logs older than 1 year (Monthly auto-run) |
 | `php artisan device-logs:prune --dry-run` | Simulate database log pruning and display eligible counts |
+| `php artisan logs:fix-hrbliz-unknown --dry-run` | Preview `Unknown` / raw-HRBLIZ-ID device logs that match `biometrics` |
+| `php artisan logs:fix-hrbliz-unknown` | Backfill `Unknown` device logs to canonical `biometric_id` and employee name |
 | `php artisan biometrics:sync-device <SN>` | Provision full DB masterlist to a specific device |
 | `php artisan biometrics:sync-device <SN> --pin=<PIN>` | Provision a specific employee PIN to a device |
 | `php artisan biometrics:sync-device --all-devices` | Sync DB masterlist across all active devices |
