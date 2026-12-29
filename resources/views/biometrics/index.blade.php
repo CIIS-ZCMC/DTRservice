@@ -326,6 +326,23 @@
                                 <span>Remove selected users</span>
                             </button>
 
+                            <!-- Command Runner -->
+                            <div class="px-3 py-1.5 mt-1 flex items-center gap-2">
+                                <div class="h-px flex-1 bg-indigo-200 dark:bg-indigo-900/60"></div>
+                                <span class="text-[10px] font-bold tracking-wider text-indigo-600 dark:text-indigo-400">COMMAND RUNNER</span>
+                                <div class="h-px flex-1 bg-indigo-200 dark:bg-indigo-900/60"></div>
+                            </div>
+                            <button type="button" data-bulk-action="open-command-runner"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium themed-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 transition">
+                                <i class="fas fa-terminal w-4 text-center text-indigo-500"></i>
+                                <span>Open in Command Runner</span>
+                            </button>
+                            <button type="button" data-bulk-action="open-command-runner-check"
+                                class="w-full px-3.5 py-2 text-left text-xs font-medium themed-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 transition">
+                                <i class="fas fa-stethoscope w-4 text-center text-blue-500"></i>
+                                <span>Check Live Fingers &amp; Auto-Fix</span>
+                            </button>
+
                             <!-- Single-Selection Biometric Actions -->
                             <div id="singleSelectionMenuSection" class="hidden">
                                 <div class="px-3 py-1.5 mt-1 flex items-center gap-2">
@@ -1526,8 +1543,91 @@
             return ids;
         }
 
+        function getSelectedBiometricUsers() {
+            const users = [];
+            const seenPins = new Set();
+            for (const rowId of state.selectedRowIds) {
+                const emp = state.registeredEmployees.find((e) => String(e.id) === String(rowId));
+                if (!emp || emp.biometric_id == null) continue;
+                const pinStr = String(emp.biometric_id).trim();
+                if (!pinStr || !/^\d+$/.test(pinStr) || seenPins.has(pinStr)) continue;
+                seenPins.add(pinStr);
+                users.push({
+                    pin: pinStr,
+                    name: emp.name || `Employee #${pinStr}`,
+                    hrblizPin: emp.hrbliz_biometric_id ? String(emp.hrbliz_biometric_id) : null,
+                });
+            }
+            return users;
+        }
+
+        function openSelectedInCommandRunner(preferredCommand = null) {
+            const selectedUsers = getSelectedBiometricUsers();
+            if (selectedUsers.length === 0) {
+                showToast('Please select at least one employee with a valid Biometric ID.', 'warning');
+                return;
+            }
+
+            const presetKey = `dtr_cmd_runner_preset_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            try {
+                // Clean up stale presets older than 10 minutes
+                const cutoff = Date.now() - 10 * 60 * 1000;
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('dtr_cmd_runner_preset_')) {
+                        try {
+                            const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+                            if (!parsed.createdAt || parsed.createdAt < cutoff) {
+                                localStorage.removeItem(k);
+                            }
+                        } catch (_) {
+                            localStorage.removeItem(k);
+                        }
+                    }
+                }
+                localStorage.setItem(presetKey, JSON.stringify({
+                    users: selectedUsers,
+                    command: preferredCommand,
+                    createdAt: Date.now(),
+                }));
+            } catch (err) {
+                console.warn('Could not store Command Runner preset in localStorage:', err);
+            }
+
+            const params = new URLSearchParams();
+            params.set('open_command_runner', '1');
+            params.set('preset', presetKey);
+            if (preferredCommand) {
+                params.set('command', preferredCommand);
+            }
+            // Also include PINs in URL when list is compact so the link works standalone
+            if (selectedUsers.length <= 50) {
+                params.set('pins', selectedUsers.map((u) => u.pin).join(','));
+            }
+
+            const targetUrl = `/devices?${params.toString()}`;
+            const opened = window.open(targetUrl, '_blank');
+            if (!opened) {
+                window.location.href = targetUrl;
+            } else {
+                showToast(
+                    `Opened Command Runner in a new tab with ${selectedUsers.length} selected user${selectedUsers.length === 1 ? '' : 's'}.`,
+                    'info'
+                );
+            }
+        }
+
         async function runBulkAction(action) {
             document.getElementById('advanceOptionsMenu').classList.add('hidden');
+
+            if (action === 'open-command-runner') {
+                openSelectedInCommandRunner();
+                return;
+            }
+            if (action === 'open-command-runner-check') {
+                openSelectedInCommandRunner('biometrics:check-device');
+                return;
+            }
 
             if (action === 'single-remote-enroll' || action === 'single-view-fingers' || action === 'single-edit-hrbliz') {
                 const [firstId] = Array.from(state.selectedRowIds);

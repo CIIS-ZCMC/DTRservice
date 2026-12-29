@@ -231,7 +231,8 @@ class CommandRunnerController extends Controller
     public function searchEmployees(Request $request): JsonResponse
     {
         $q = trim((string)$request->query('q', ''));
-        $limit = max(1, min(100, (int)$request->query('limit', 30)));
+        $pinsRaw = trim((string)$request->query('pins', ''));
+        $limit = max(1, min(200, (int)$request->query('limit', 30)));
 
         $hasHrblizId = Schema::hasColumn('biometrics', 'hrbliz_biometric_id');
         $columns = ['id', 'biometric_id', 'name'];
@@ -241,7 +242,25 @@ class CommandRunnerController extends Controller
 
         $query = Biometrics::select($columns);
 
-        if ($q !== '') {
+        if ($pinsRaw !== '') {
+            $pinTokens = preg_split('/[\s,;]+/', $pinsRaw, -1, PREG_SPLIT_NO_EMPTY);
+            $validPins = array_values(array_unique(array_filter(
+                array_map(static fn ($p) => ctype_digit((string)$p) && (int)$p > 0 ? (int)$p : null, $pinTokens),
+                static fn ($v) => $v !== null
+            )));
+            $validPins = array_slice($validPins, 0, 200);
+
+            if (empty($validPins)) {
+                return response()->json([
+                    'success' => true,
+                    'employees' => [],
+                    'total' => 0,
+                ]);
+            }
+
+            $query->whereIn('biometric_id', $validPins);
+            $limit = max($limit, count($validPins));
+        } elseif ($q !== '') {
             $query->where(function ($sub) use ($q, $hasHrblizId) {
                 $sub->where('biometric_id', 'LIKE', "{$q}%")
                     ->orWhere('name', 'LIKE', "%{$q}%");

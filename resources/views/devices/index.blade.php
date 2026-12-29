@@ -4789,8 +4789,117 @@
             }
         });
 
+        // Auto-open Command Runner & preselect users when redirected from /biometrics (or direct URL params)
+        async function applyCommandRunnerUrlPreset() {
+            const params = new URLSearchParams(window.location.search);
+            const openParam = params.get('open_command_runner') || params.get('command_runner');
+            const presetKey = params.get('preset');
+            const pinsParam = params.get('pins');
+            const commandParam = params.get('command');
+
+            if (!openParam && !presetKey && !pinsParam) {
+                return;
+            }
+
+            let presetUsers = [];
+            let preferredCommand = commandParam || null;
+
+            if (presetKey && presetKey.startsWith('dtr_cmd_runner_preset_')) {
+                try {
+                    const raw = localStorage.getItem(presetKey);
+                    if (raw) {
+                        const parsed = JSON.parse(raw);
+                        if (Array.isArray(parsed.users)) {
+                            presetUsers = parsed.users;
+                        }
+                        if (!preferredCommand && parsed.command) {
+                            preferredCommand = parsed.command;
+                        }
+                        localStorage.removeItem(presetKey);
+                    }
+                } catch (err) {
+                    console.warn('Failed to read Command Runner preset from localStorage:', err);
+                }
+            }
+
+            const urlPins = pinsParam ? parseNumericPinTokens(pinsParam) : [];
+
+            await initCommandRunner();
+
+            if (preferredCommand && cmdSelect) {
+                const hasOption = Array.from(cmdSelect.options).some(opt => opt.value === preferredCommand);
+                if (hasOption) {
+                    cmdSelect.value = preferredCommand;
+                    onCommandSelectionChange();
+                }
+            }
+
+            cmdRunner.selectedUsers.clear();
+
+            if (presetUsers.length > 0) {
+                addCmdUsers(presetUsers.map(u => ({
+                    pin: u.pin,
+                    name: u.name,
+                    isManual: false,
+                    hrblizPin: u.hrblizPin || null,
+                })));
+            }
+
+            // Merge any additional PINs from ?pins= that weren't in localStorage preset
+            const missingPins = urlPins.filter(p => !cmdRunner.selectedUsers.has(p));
+            if (missingPins.length > 0) {
+                addCmdUsers(missingPins.map(p => ({
+                    pin: p,
+                    name: `Manual PIN #${p}`,
+                    isManual: true,
+                })));
+
+                // Resolve real employee names for URL-only PINs
+                try {
+                    const chunkSize = 150;
+                    for (let i = 0; i < missingPins.length; i += chunkSize) {
+                        const chunk = missingPins.slice(i, i + chunkSize);
+                        const res = await fetchJson(`/api/command-runner/employees?pins=${encodeURIComponent(chunk.join(','))}&limit=${chunk.length}`);
+                        if (res.ok && res.data && res.data.success && Array.isArray(res.data.employees)) {
+                            addCmdUsers(res.data.employees.map(emp => ({
+                                pin: emp.biometric_id,
+                                name: emp.name,
+                                isManual: false,
+                                hrblizPin: emp.hrbliz_biometric_id || null,
+                            })));
+                        }
+                    }
+                } catch (err) {
+                    console.warn('Could not resolve employee names for preselected PINs:', err);
+                }
+            }
+
+            setCmdDeviceDropdownOpen(false);
+            setCmdUserDropdownOpen(false);
+            renderCmdDevicePicker();
+            renderCmdUserCustomPinBox();
+            renderCmdUserList();
+            renderCmdUserSummaryAndChips();
+            openModal(commandRunnerModal);
+            updateCliPreview();
+
+            const selectedCount = cmdRunner.selectedUsers.size;
+            if (selectedCount > 0) {
+                showToast(`Preselected ${selectedCount} user${selectedCount === 1 ? '' : 's'} in Command Runner.`, 'info');
+            }
+
+            // Clean one-time query parameters so a manual refresh opens the normal Devices page
+            try {
+                const cleanUrl = window.location.pathname + window.location.hash;
+                window.history.replaceState({}, document.title, cleanUrl);
+            } catch (_) {
+                // ignore history errors
+            }
+        }
+
         // Initial Load (Command Runner manifest lazy-loads on demand when opened)
         fetchDevices();
+        applyCommandRunnerUrlPreset();
     </script>
 
 </body>
