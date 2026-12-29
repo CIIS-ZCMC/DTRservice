@@ -349,7 +349,7 @@ class EmployeeBiometricController extends Controller
                         $successCount++;
                         $pulledIds[] = $biometricId;
 
-                        // Immediately enforce Group=1, TZ1=1 + RefreshDB on the registration device itself
+                        // Immediately enforce Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB on the registration device itself
                         // so live test scans on the terminal never show "Invalid time period"
                         try {
                             $pulledBio = Biometrics::where('biometric_id', $biometricId)->first();
@@ -410,32 +410,47 @@ class EmployeeBiometricController extends Controller
                 }
             }
 
-            // Dispatch direct TAD pushes to receiver devices AFTER sending the HTTP response
-            // so unreachable/slow terminals never cause a 500 execution timeout.
-            if (!empty($pulledIds)) {
+            // Run the exact `--fix --force` enforcement directly in PHP via BiometricDeviceControlService:
+            //   - Queues ADMS DATA USER (Grp=1, TZ=0000000000000000) + templates for all receiver devices
+            //   - Probes online devices in parallel via curl_multi (~2s total)
+            //   - Immediately enforces SOAP SetUserInfo (Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB),
+            //     pushes missing fingerprint slots via SOAP, and cleans ghost slots via ADMS
+            // For 1-3 PINs (normal Pull & Save Template), runs synchronously so test scans work immediately.
+            // For bulk pulls (>3 PINs), dispatches afterResponse to avoid HTTP timeouts.
+            $uniquePulledIds = array_values(array_unique($pulledIds));
+            $syncStats = null;
+            if (!empty($uniquePulledIds)) {
                 $deviceControl = $this->deviceControl;
-                dispatch(function () use ($deviceControl, $pulledIds) {
-                    @set_time_limit(180);
-                    $hasReceiverCol = Schema::hasColumn('devices', 'receiver_by_default');
-                    $query = Devices::where('is_active', 1);
-                    if ($hasReceiverCol) {
-                        $query->where('receiver_by_default', 1);
-                    }
-                    $receivers = $query->get();
-
-                    foreach ($pulledIds as $pin) {
-                        $bio = Biometrics::where('biometric_id', $pin)->first();
-                        if (!$bio) {
-                            continue;
-                        }
-                        foreach ($receivers as $receiver) {
-                            if (method_exists($receiver, 'canReceiveSync') && !$receiver->canReceiveSync()) {
-                                continue;
+                if (count($uniquePulledIds) <= 3) {
+                    $syncStats = [
+                        'online_devices' => 0,
+                        'fixed_devices' => 0,
+                        'pushed_templates' => 0,
+                        'cleaned_ghosts' => 0,
+                        'adms_queued' => 0,
+                    ];
+                    foreach ($uniquePulledIds as $pin) {
+                        try {
+                            $pinStats = $deviceControl->enforceAndSyncUserAcrossAllDevices((int) $pin, 2);
+                            foreach ($syncStats as $k => $v) {
+                                $syncStats[$k] += (int) ($pinStats[$k] ?? 0);
                             }
-                            $deviceControl->pushUserToDeviceDirect($receiver, $bio);
+                        } catch (\Throwable $e) {
+                            Log::channel('device_logs')->warning("pullFromRegisteringDevices direct --fix enforcement failed for PIN {$pin}: {$e->getMessage()}");
                         }
                     }
-                })->afterResponse();
+                } else {
+                    dispatch(function () use ($deviceControl, $uniquePulledIds) {
+                        @set_time_limit(180);
+                        foreach ($uniquePulledIds as $pin) {
+                            try {
+                                $deviceControl->enforceAndSyncUserAcrossAllDevices((int) $pin, 2);
+                            } catch (\Throwable $e) {
+                                Log::channel('device_logs')->warning("pullFromRegisteringDevices background --fix enforcement failed for PIN {$pin}: {$e->getMessage()}");
+                            }
+                        }
+                    })->afterResponse();
+                }
             }
 
             return response()->json([
@@ -447,6 +462,7 @@ class EmployeeBiometricController extends Controller
                     'successful_fetches' => $successCount,
                     'failed_attempts' => $failureCount,
                 ],
+                'sync_stats' => $syncStats,
             ]);
         } catch (\Throwable $e) {
             Log::error('pullFromRegisteringDevices error', [

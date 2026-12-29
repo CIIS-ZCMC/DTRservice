@@ -247,7 +247,9 @@ class CheckDeviceFingerprints extends Command
                     }
                 }
 
-                // 3. Push missing templates to ALL candidate PINs (including internal terminal PIN)
+                // 3. Push missing templates to badge PIN ($targetPin / PIN2) via instant SOAP if live
+                //    (ADMS DATA UPDATE FINGERTMP on $targetPin was already queued in step 1 above)
+                $pushedAnyTemplate = false;
                 if ($bioUser && !empty($missingFids)) {
                     $devAlgo = $targetDev->getFingerprintAlgorithm();
                     $targetTemplates = $bioUser->getTemplatesForAlgorithm($devAlgo);
@@ -259,37 +261,36 @@ class CheckDeviceFingerprints extends Command
 
                     foreach ($missingFids as $mfid) {
                         $t = $templatesByFid[$mfid] ?? null;
-                        if ($t) {
+                        if ($t && $tad) {
                             $size = $t['Size'] ?? strlen($t['Template'] ?? $t['TMP'] ?? '');
                             $valid = $t['Valid'] ?? '1';
                             $tmp = $t['Template'] ?? $t['TMP'] ?? '';
 
-                            // Instant SOAP push if terminal is live
-                            if ($tad) {
-                                try {
-                                    foreach ($candPins as $cPin) {
-                                        $tad->set_user_template([
-                                            'pin' => $cPin,
-                                            'finger_id' => $mfid,
-                                            'size' => $size,
-                                            'valid' => $valid,
-                                            'template' => $tmp,
-                                        ]);
-                                    }
-                                    $this->line(" • <fg=green>[INSTANT SOAP PUSH]</> Pushed missing Slot {$mfid} to {$targetDev->device_name} ({$targetDev->serial_number})");
-                                } catch (\Throwable) {
-                                    // Fallback to ADMS queued command below
-                                }
+                            try {
+                                $tad->set_user_template([
+                                    'pin' => $targetPin,
+                                    'finger_id' => $mfid,
+                                    'size' => $size,
+                                    'valid' => $valid,
+                                    'template' => $tmp,
+                                ]);
+                                $pushedAnyTemplate = true;
+                                $this->line(" • <fg=green>[INSTANT SOAP PUSH]</> Pushed missing Slot {$mfid} to {$targetDev->device_name} ({$targetDev->serial_number})");
+                            } catch (\Throwable) {
+                                // Fallback to ADMS queued command from step 1
                             }
+                        }
+                    }
 
-                            // Queue ADMS DATA UPDATE for internal PINs
-                            foreach ($candPins as $cPin) {
-                                if ($cPin !== $targetPin && $cPin > 0) {
-                                    $cmd = "DATA UPDATE fingertmp\tPIN={$cPin}\tFID={$mfid}\tSize={$size}\tValid={$valid}\tTMP={$tmp}";
-                                    $this->commandService->queueCommand($targetDev->serial_number, $cmd);
-                                    $cmdCount++;
-                                }
-                            }
+                    // Re-enforce Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB after template upload so live verification works immediately
+                    if ($pushedAnyTemplate) {
+                        try {
+                            $name = $bioUser->name ?? 'Unknown';
+                            $privilege = $bioUser->privilege ?? 0;
+                            $devicePri = ((int)$privilege === 1 || (int)$privilege === 14) ? 14 : 0;
+                            app(\App\Services\BiometricDeviceControlService::class)
+                                ->setUserInfoWithoutDelete($targetDev, (string)$targetPin, $name, $devicePri);
+                        } catch (\Throwable) {
                         }
                     }
                 }

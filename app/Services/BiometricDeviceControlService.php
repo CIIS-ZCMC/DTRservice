@@ -559,6 +559,333 @@ class BiometricDeviceControlService
     }
 
     /**
+     * Direct PHP implementation of `biometrics:check-device <PIN> --all-devices --fix --force`.
+     * Used directly by Pull & Save Template without CLI/Artisan overhead:
+     *   1. Queues ADMS `DATA USER` (`Grp=1`, `TZ=0000000000000000`) + `DATA UPDATE FINGERTMP`
+     *      to all eligible receiver devices (including offline devices so they catch up on reconnect).
+     *   2. Probes all eligible devices in parallel via `curl_multi` (~2s total regardless of offline count).
+     *   3. On every online terminal:
+     *      - Enforces 24/7 access via direct SOAP `SetUserInfo` (`Group=1, TZ1=0, TZ2=1, TZ3=0` + `RefreshDB`)
+     *      - Immediately pushes any missing fingerprint slots via SOAP `SetUserTemplate` (badge PIN / PIN2)
+     *        and re-enforces `SetUserInfo` + `RefreshDB`
+     *      - Queues ADMS `DATA DELETE FINGERTMP` for any ghost slots not present in DB
+     *
+     * @return array{online_devices: int, fixed_devices: int, pushed_templates: int, cleaned_ghosts: int, adms_queued: int}
+     */
+    public function enforceAndSyncUserAcrossAllDevices(int $biometricId, int $timeout = 2): array
+    {
+        $stats = [
+            'online_devices' => 0,
+            'fixed_devices' => 0,
+            'pushed_templates' => 0,
+            'cleaned_ghosts' => 0,
+            'adms_queued' => 0,
+        ];
+
+        $bio = Biometrics::where('biometric_id', $biometricId)->first();
+        if (!$bio) {
+            return $stats;
+        }
+
+        $devices = Devices::where(function ($q) {
+                $q->where('is_active', 1)->orWhere('is_registration', 1);
+            })
+            ->whereNotNull('serial_number')
+            ->where('serial_number', '!=', '')
+            ->where('serial_number', '!=', 'Fail!')
+            ->orderByDesc('is_registration')
+            ->get()
+            ->unique(fn (Devices $d) => !empty($d->ip_address) && $d->ip_address !== '0.0.0.0' ? $d->ip_address : $d->serial_number);
+
+        if ($devices->isEmpty()) {
+            return $stats;
+        }
+
+        $name = $bio->name ?: $this->resolveEmployeeName($biometricId);
+        $devicePri = ((int) $bio->privilege === 1 || (int) $bio->privilege === 14) ? 14 : 0;
+
+        // 1. Resolve eligible receiver devices & queue ADMS (Grp=1, TZ=0000000000000000 + templates)
+        $targets = [];
+        foreach ($devices as $dev) {
+            if (method_exists($dev, 'canReceiveSync') && !$dev->canReceiveSync()) {
+                continue;
+            }
+
+            if ((bool) ($dev->is_hrbliz ?? false)) {
+                if (empty($bio->hrbliz_biometric_id)) {
+                    continue;
+                }
+                $targetPin = (int) $bio->hrbliz_biometric_id;
+            } else {
+                $targetPin = (int) $bio->biometric_id;
+            }
+
+            if ($targetPin <= 0) {
+                continue;
+            }
+
+            $stats['adms_queued'] += $this->syncService->syncUserAndTemplatesToDevice($dev->serial_number, $bio, false);
+
+            $ip = (string) ($dev->ip_address ?? '');
+            if ($ip !== '' && $ip !== '0.0.0.0' && $ip !== '127.0.0.1') {
+                $targets[] = [
+                    'device' => $dev,
+                    'target_pin' => $targetPin,
+                ];
+            }
+        }
+
+        // Skip live LAN SOAP/curl_multi inspection during unit tests
+        if (app()->runningUnitTests() || empty($targets) || !function_exists('curl_multi_init')) {
+            return $stats;
+        }
+
+        $timeout = max(1, $timeout);
+
+        // 2. Parallel reachability probe across all eligible terminals
+        $probeRequests = [];
+        foreach ($targets as $idx => $entry) {
+            $dev = $entry['device'];
+            $soapPort = (int) ($dev->soap_port ?: 80);
+            $probeRequests[$idx] = [
+                'url' => "http://{$dev->ip_address}:{$soapPort}/",
+                'method' => 'GET',
+                'timeout' => $timeout,
+            ];
+        }
+
+        $probeResults = $this->executeCurlMultiBatch($probeRequests);
+        $onlineIndices = [];
+        foreach ($probeResults as $idx => $res) {
+            if (!empty($res['body'])) {
+                $onlineIndices[] = $idx;
+            }
+        }
+
+        $stats['online_devices'] = count($onlineIndices);
+        if (empty($onlineIndices)) {
+            return $stats;
+        }
+
+        // 3. Parallel GetUserInfo + GetUserTemplate on all online terminals
+        $userRequests = [];
+        $tmplRequests = [];
+        foreach ($onlineIndices as $idx) {
+            $dev = $targets[$idx]['device'];
+            $targetPin = $targets[$idx]['target_pin'];
+            $comKey = (int) ($dev->com_key ?? 0);
+
+            $userRequests[$idx] = $this->buildSoapMultiRequest(
+                $dev,
+                "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$targetPin}</PIN></Arg></GetUserInfo>",
+                $timeout
+            );
+            $tmplRequests[$idx] = $this->buildSoapMultiRequest(
+                $dev,
+                "<GetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$targetPin}</PIN></Arg></GetUserTemplate>",
+                $timeout
+            );
+        }
+
+        $userResults = $this->executeCurlMultiBatch($userRequests);
+        $tmplResults = $this->executeCurlMultiBatch($tmplRequests);
+
+        // 4. Apply the exact --fix logic on each online terminal
+        foreach ($onlineIndices as $idx) {
+            $dev = $targets[$idx]['device'];
+            $targetPin = $targets[$idx]['target_pin'];
+            $comKey = (int) ($dev->com_key ?? 0);
+            $soapPort = (int) ($dev->soap_port ?: 80);
+            $location = "http://{$dev->ip_address}:{$soapPort}/iWsService";
+
+            $uBody = $userResults[$idx]['body'] ?? '';
+            $userExists = (bool) preg_match('/<Row>.*?<\/Row>/s', $uBody);
+
+            $group = 1;
+            $tz1 = 0;
+            $tz2 = 0;
+            $devicePin1 = null;
+            if ($userExists) {
+                if (preg_match('/<PIN>(\d+)<\/PIN>/', $uBody, $m)) {
+                    $devicePin1 = (int) $m[1];
+                }
+                if (preg_match('/<Group>(-?\d+)<\/Group>/', $uBody, $m)) {
+                    $group = (int) $m[1];
+                }
+                if (preg_match('/<TZ1>(-?\d+)<\/TZ1>/', $uBody, $m)) {
+                    $tz1 = (int) $m[1];
+                }
+                if (preg_match('/<TZ2>(-?\d+)<\/TZ2>/', $uBody, $m)) {
+                    $tz2 = (int) $m[1];
+                }
+            }
+
+            $isTimezoneValid = $userExists && BiometricSyncService::isValidSoapTimeZones($group, $tz1, $tz2);
+
+            // Parse currently enrolled finger slots on the physical device
+            $devFids = [];
+            $tBody = $tmplResults[$idx]['body'] ?? '';
+            if ($tBody !== '' && preg_match_all('/<FingerID>(\d+)<\/FingerID>.*?<(?:Template|TMP)>(.*?)<\/(?:Template|TMP)>/s', $tBody, $matches, PREG_SET_ORDER)) {
+                foreach ($matches as $m) {
+                    if (trim($m[2]) !== '') {
+                        $devFids[(int) $m[1]] = true;
+                    }
+                }
+            }
+
+            // Resolve algorithm-compatible templates from DB for this terminal
+            $devAlgo = method_exists($dev, 'getFingerprintAlgorithm') ? $dev->getFingerprintAlgorithm() : null;
+            $dbTemplates = ($devAlgo && method_exists($bio, 'getTemplatesForAlgorithm'))
+                ? $bio->getTemplatesForAlgorithm($devAlgo)
+                : $this->decodeTemplates($bio->biometric);
+
+            $templatesByFid = [];
+            foreach ($dbTemplates as $t) {
+                $fid = $t['Finger_ID'] ?? $t['FID'] ?? null;
+                $tmp = $t['Template'] ?? $t['TMP'] ?? null;
+                if ($fid !== null && !empty($tmp)) {
+                    $templatesByFid[(int) $fid] = $t;
+                }
+            }
+
+            $dbFidKeys = array_keys($templatesByFid);
+            $devFidKeys = array_keys($devFids);
+            $missingFids = array_values(array_diff($dbFidKeys, $devFidKeys));
+            $ghostFids = array_values(array_diff($devFidKeys, $dbFidKeys));
+
+            $needsSoapFix = !$userExists || !$isTimezoneValid || !empty($missingFids) || (bool) ($dev->is_registration ?? false);
+
+            if ($needsSoapFix) {
+                // Step 4a: Immediately enforce Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB (without DeleteUser)
+                $this->setUserInfoWithoutDelete($dev, (string) $targetPin, $name, $devicePri);
+                $stats['fixed_devices']++;
+
+                // Step 4b: Immediately push missing fingerprint slots via raw SOAP SetUserTemplate (badge PIN / PIN2)
+                if (!empty($missingFids) && class_exists(\SoapClient::class)) {
+                    try {
+                        $soapClient = new \SoapClient(null, [
+                            'location' => $location,
+                            'uri' => 'http://www.zksoftware/Service/message/',
+                            'connection_timeout' => $timeout,
+                            'exceptions' => true,
+                        ]);
+
+                        $pushedAny = false;
+                        foreach ($missingFids as $mfid) {
+                            $t = $templatesByFid[$mfid] ?? null;
+                            if (!$t) {
+                                continue;
+                            }
+                            $tmp = $t['Template'] ?? $t['TMP'] ?? '';
+                            $size = $t['Size'] ?? strlen($tmp);
+                            $valid = $t['Valid'] ?? '1';
+
+                            $tmplXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                                . "<SetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg>"
+                                . "<PIN>{$targetPin}</PIN>"
+                                . "<FingerID>{$mfid}</FingerID>"
+                                . "<Size>{$size}</Size>"
+                                . "<Valid>{$valid}</Valid>"
+                                . "<Template>{$tmp}</Template>"
+                                . "</Arg></SetUserTemplate>";
+                            $soapClient->__doRequest($tmplXml, $location, '', SOAP_1_1);
+                            $pushedAny = true;
+                            $stats['pushed_templates']++;
+                        }
+
+                        // Step 4c: Re-enforce Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB after template upload
+                        if ($pushedAny) {
+                            $this->setUserInfoWithoutDelete($dev, (string) $targetPin, $name, $devicePri);
+                        }
+                    } catch (\Throwable $e) {
+                        Log::channel('device_logs')->warning("enforceAndSyncUserAcrossAllDevices SOAP template push failed for {$dev->ip_address}: {$e->getMessage()}");
+                    }
+                }
+            }
+
+            // Step 4d: Queue ADMS deletion for any ghost fingerprint slots
+            if (!empty($ghostFids)) {
+                $candPins = array_values(array_unique(array_filter([$targetPin, $devicePin1])));
+                foreach ($ghostFids as $gfid) {
+                    foreach ($candPins as $cPin) {
+                        $this->commandService->queueCommand($dev->serial_number, "DATA DELETE FINGERTMP\tPIN={$cPin}\tFID={$gfid}");
+                        $stats['cleaned_ghosts']++;
+                    }
+                }
+            }
+        }
+
+        return $stats;
+    }
+
+    protected function buildSoapMultiRequest(Devices $device, string $xmlBody, int $timeout = 2): array
+    {
+        $soapPort = (int) ($device->soap_port ?: 80);
+        $payload = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+            . trim(str_replace(["\n", "\r"], '', $xmlBody));
+
+        return [
+            'url' => "http://{$device->ip_address}:{$soapPort}/iWsService",
+            'method' => 'POST',
+            'body' => $payload,
+            'headers' => [
+                'Content-Type: text/xml; charset=utf-8',
+                'SOAPAction: ""',
+            ],
+            'timeout' => $timeout,
+        ];
+    }
+
+    protected function executeCurlMultiBatch(array $requests): array
+    {
+        $mh = curl_multi_init();
+        $handles = [];
+        $results = [];
+
+        foreach ($requests as $key => $req) {
+            $ch = curl_init($req['url']);
+            $timeout = max(1, (int) ($req['timeout'] ?? 2));
+            $opts = [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => $timeout,
+                CURLOPT_TIMEOUT => $timeout,
+            ];
+
+            if (($req['method'] ?? 'GET') === 'POST') {
+                $opts[CURLOPT_POST] = true;
+                $opts[CURLOPT_POSTFIELDS] = $req['body'] ?? '';
+                if (!empty($req['headers'])) {
+                    $opts[CURLOPT_HTTPHEADER] = $req['headers'];
+                }
+            }
+
+            curl_setopt_array($ch, $opts);
+            curl_multi_add_handle($mh, $ch);
+            $handles[$key] = $ch;
+        }
+
+        do {
+            $status = curl_multi_exec($mh, $active);
+            if ($active && curl_multi_select($mh, 0.2) === -1) {
+                usleep(10000);
+            }
+        } while ($active && $status === CURLM_OK);
+
+        foreach ($handles as $key => $ch) {
+            $body = curl_multi_getcontent($ch);
+            $results[$key] = [
+                'body' => is_string($body) ? $body : '',
+                'error' => curl_error($ch),
+            ];
+            curl_multi_remove_handle($mh, $ch);
+            curl_close($ch);
+        }
+
+        curl_multi_close($mh);
+        return $results;
+    }
+
+    /**
      * Broadcast user deletion to all eligible devices via ADMS queue.
      */
     public function deleteUserViaAdms(int $biometricId, ?Biometrics $bio = null): int

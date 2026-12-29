@@ -321,6 +321,55 @@ test('pull-registering succeeds cleanly when finger is already synced via ADMS w
         ->assertJsonPath('stats.successful_fetches', 1);
 });
 
+test('pull-registering directly enforces 24/7 access and queues ADMS sync across all receiver devices like --fix --force', function () {
+    Devices::create([
+        'device_name' => 'REG-TERMINAL-1',
+        'serial_number' => 'SN_REG_001',
+        'ip_address' => '192.168.1.50',
+        'is_active' => 1,
+        'is_registration' => 1,
+        'receiver_by_default' => 1,
+    ]);
+    Devices::create([
+        'device_name' => 'OP-TERMINAL-2',
+        'serial_number' => 'SN_OP_002',
+        'ip_address' => '192.168.1.51',
+        'is_active' => 1,
+        'is_registration' => 0,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 493,
+        'name' => 'CaimorActive, Reenjay',
+        'privilege' => 0,
+        'biometric' => json_encode([
+            ['Finger_ID' => '6', 'Size' => '512', 'Valid' => '1', 'Template' => 'ADMS_SYNCED_TEMPLATE'],
+        ]),
+    ]);
+
+    $this->postJson('/biometrics/pull-registering', [
+        'biometricIDs' => [493],
+        'deviceName' => 'REG-TERMINAL-1',
+        'finger_id' => 6,
+    ])
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('stats.successful_fetches', 1)
+        ->assertJsonStructure([
+            'sync_stats' => ['online_devices', 'fixed_devices', 'pushed_templates', 'cleaned_ghosts', 'adms_queued'],
+        ]);
+
+    $cmdService = app(DeviceCommandService::class);
+    foreach (['SN_REG_001', 'SN_OP_002'] as $sn) {
+        $cmds = array_column($cmdService->getAllCommands($sn), 'command');
+        $joined = implode("\n", $cmds);
+        expect($joined)->toContain("DATA USER PIN=493\tPIN2=493")
+            ->and($joined)->toContain("Grp=1\tTZ=0000000000000000")
+            ->and($joined)->toContain("DATA UPDATE fingertmp\tPIN=493\tFID=6");
+    }
+});
+
 test('single standalone registration device pushing TZ=1 still receives Grp=1 TZ=0000000000000000 timezone fix', function () {
     Devices::create([
         'device_name' => 'SOLO-REG-TERMINAL',
