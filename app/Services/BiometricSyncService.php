@@ -39,9 +39,6 @@ class BiometricSyncService
         }
 
         $targetDevices = $this->getTargetDevices($sourceSn);
-        if ($targetDevices->isEmpty()) {
-            return 0;
-        }
 
         $sourceDevice = (!empty($sourceSn) && \Illuminate\Support\Facades\Schema::hasTable('devices'))
             ? Devices::where('serial_number', $sourceSn)->first()
@@ -65,6 +62,17 @@ class BiometricSyncService
         $card = $userData['Card'] ?? $userData['card'] ?? 0;
         $incomingGrp = $userData['Grp'] ?? $userData['grp'] ?? $userData['Group'] ?? null;
         $incomingTz = $userData['TZ'] ?? $userData['Tz'] ?? $userData['Timezone'] ?? null;
+
+        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=0000000100000000),
+        // queue DATA USER with Grp=1 & TZ=1 back to the source device to fix it on the enrolling device itself!
+        // Note: evaluate this BEFORE returning early on empty $targetDevices so single-device setups still get fixed.
+        $isGrpInvalid = ($incomingGrp !== null && trim((string)$incomingGrp) !== '1');
+        $isTzInvalid = ($incomingTz !== null && trim((string)$incomingTz) !== '1');
+        $sourceNeedsTimezoneFix = !empty($sourceSn) && ($isGrpInvalid || $isTzInvalid);
+
+        if ($targetDevices->isEmpty() && !$sourceNeedsTimezoneFix) {
+            return 0;
+        }
 
         // In ZCMC DTRService attendance system, all users MUST have Grp=1 and TZ=1 (24/7 all-access).
         // Any incoming Grp not equal to 1 (e.g. 0, 129, unassigned) or TZ not equal to 1
@@ -91,17 +99,12 @@ class BiometricSyncService
             $entries[] = ['device_sn' => $device->serial_number, 'command' => $command];
         }
 
-        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=0000000100000000),
-        // queue DATA USER with Grp=1 & TZ=1 back to the source device to fix it on the enrolling device itself!
-        $isGrpInvalid = ($incomingGrp !== null && trim((string)$incomingGrp) !== '1');
-        $isTzInvalid = ($incomingTz !== null && trim((string)$incomingTz) !== '1');
-        $sourceNeedsTimezoneFix = !empty($sourceSn) && ($isGrpInvalid || $isTzInvalid);
-
         if ($sourceNeedsTimezoneFix && (!$sourceDevice || !method_exists($sourceDevice, 'canReceiveSync') || $sourceDevice->canReceiveSync())) {
             $sourcePin = $this->resolveTargetPinForDevice($sourceDevice, $bioModel, $pin);
             if ($sourcePin) {
                 $fixCommand = "DATA USER PIN={$sourcePin}\tPIN2={$sourcePin}\tName={$name}\tPri={$devicePri}\tPasswd={$passwd}\tCard={$card}\tGrp={$grp}\tTZ={$tz}";
                 $entries[] = ['device_sn' => $sourceSn, 'command' => $fixCommand];
+                $command = $command ?? $fixCommand;
             }
         }
 
@@ -138,9 +141,6 @@ class BiometricSyncService
         }
 
         $targetDevices = $this->getTargetDevices($sourceSn);
-        if ($targetDevices->isEmpty()) {
-            return 0;
-        }
 
         $entries = [];
 
@@ -148,6 +148,15 @@ class BiometricSyncService
             ? Devices::where('serial_number', $sourceSn)->first()
             : null;
         $isSourceHrbliz = $sourceDevice && (bool)$sourceDevice->is_hrbliz;
+        $shouldReinforceRegSource = $ensureUser
+            && !empty($sourceSn)
+            && $sourceDevice
+            && (bool)($sourceDevice->is_registration ?? false)
+            && (!method_exists($sourceDevice, 'canReceiveSync') || $sourceDevice->canReceiveSync());
+
+        if ($targetDevices->isEmpty() && !$shouldReinforceRegSource) {
+            return 0;
+        }
 
         $bioModel = null;
         if (\Illuminate\Support\Facades\Schema::hasTable('biometrics')) {
@@ -156,6 +165,18 @@ class BiometricSyncService
         $name = $bioModel?->name ?? ($bioData['Name'] ?? 'Unknown');
         $privilege = $bioModel?->privilege ?? ($bioData['Pri'] ?? 0);
         $devicePri = ((int)$privilege === 1 || (int)$privilege === 14) ? 14 : 0;
+
+        // 0. If this template came from a registration terminal, re-enforce Grp=1 & TZ=1 on the registration
+        // device itself so immediate post-enrollment test scans never hit "Invalid time period"
+        if ($shouldReinforceRegSource) {
+            $sourcePin = $this->resolveTargetPinForDevice($sourceDevice, $bioModel, $pin);
+            if ($sourcePin && !$this->commandService->hasPendingUserCommand($sourceSn, (int)$sourcePin)) {
+                $entries[] = [
+                    'device_sn' => $sourceSn,
+                    'command' => "DATA USER PIN={$sourcePin}\tPIN2={$sourcePin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1",
+                ];
+            }
+        }
 
         // 1. Ensure user profile (DATA USER) is queued first so target device has the user record
         if ($ensureUser) {

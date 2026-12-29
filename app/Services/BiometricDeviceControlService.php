@@ -61,7 +61,9 @@ class BiometricDeviceControlService
 
     /**
      * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>
-     * (Standard TAD set_user_info deletes the user first, which wipes enrolled templates).
+     * (Standard TAD set_user_info deletes the user first and omits <PIN>, which wipes
+     * enrolled templates and causes internal PIN / TZ1=0 "Invalid time period" issues).
+     * Always follows <SetUserInfo> with <RefreshDB> so Group=1 & TZ1=1 take effect immediately.
      */
     public function setUserInfoWithoutDelete(Devices|array $device, string $pin, string $name, int $privilege = 0): bool
     {
@@ -80,27 +82,38 @@ class BiometricDeviceControlService
 
         try {
             $escapedName = htmlspecialchars($name, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+            $location = "http://{$ip}:{$soapPort}/iWsService";
             $soapClient = new \SoapClient(null, [
-                'location' => "http://{$ip}:{$soapPort}/iWsService",
+                'location' => $location,
                 'uri' => 'http://www.zksoftware/Service/message/',
                 'connection_timeout' => 2,
                 'exceptions' => true,
             ]);
 
-            $xml = "<SetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg>"
+            $xml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                . "<SetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg>"
                 . "<PIN>{$pin}</PIN>"
                 . "<Name>{$escapedName}</Name>"
                 . "<Password></Password>"
                 . "<Group>1</Group>"
                 . "<Privilege>{$devPriv}</Privilege>"
-                . "<Card></Card>"
+                . "<Card>0</Card>"
                 . "<PIN2>{$pin}</PIN2>"
                 . "<TZ1>1</TZ1><TZ2>0</TZ2><TZ3>0</TZ3>"
                 . "</Arg></SetUserInfo>";
 
-            $resp = $soapClient->__doRequest($xml, "http://{$ip}:{$soapPort}/iWsService", '', SOAP_1_1);
+            $resp = $soapClient->__doRequest($xml, $location, '', SOAP_1_1);
 
-            return !empty($resp);
+            if (!empty($resp)) {
+                // Flush device user/access-control DB in RAM so Group=1 & TZ1=1 apply immediately on test scans
+                $refreshXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                    . "<RefreshDB><ArgComKey>{$comKey}</ArgComKey></RefreshDB>";
+                $soapClient->__doRequest($refreshXml, $location, '', SOAP_1_1);
+
+                return true;
+            }
+
+            return false;
         } catch (\Throwable $e) {
             Log::channel('device_logs')->warning("BiometricDeviceControlService::setUserInfoWithoutDelete failed for {$ip}: {$e->getMessage()}");
 
@@ -367,48 +380,90 @@ class BiometricDeviceControlService
     }
 
     /**
-     * Push a user's profile and fingerprint templates to a specific device via TAD-PHP.
+     * Push a user's profile and algorithm-compatible fingerprint templates to a specific device via raw SOAP.
+     * Uses setUserInfoWithoutDelete (explicit PIN + PIN2, Group=1, TZ1=1, RefreshDB) instead of TAD set_user_info,
+     * which deletes the user and omits <PIN>, causing internal PIN / TZ1=0 "Invalid time period" errors.
      */
     public function pushUserToDeviceDirect(Devices $device, Biometrics $bio): bool
     {
-        $tad = $this->connectTad($device);
-        if (!$tad) {
+        if (app()->runningUnitTests()) {
+            return false;
+        }
+
+        if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
+            return false;
+        }
+
+        // Resolve device-appropriate PIN (HRBLIZ devices strictly require hrbliz_biometric_id)
+        if ((bool) ($device->is_hrbliz ?? false)) {
+            if (empty($bio->hrbliz_biometric_id)) {
+                return false;
+            }
+            $targetPin = (string) $bio->hrbliz_biometric_id;
+        } else {
+            $targetPin = (string) $bio->biometric_id;
+        }
+
+        $ip = (string) ($device->ip_address ?? '');
+        $comKey = (int) ($device->com_key ?? 0);
+        $soapPort = (int) ($device->soap_port ?: 80);
+
+        if ($ip === '' || $ip === '0.0.0.0' || $ip === '127.0.0.1' || !class_exists(\SoapClient::class)) {
             return false;
         }
 
         try {
             $devicePri = ((int) $bio->privilege === 1 || (int) $bio->privilege === 14) ? 14 : 0;
+            $name = $bio->name ?: $targetPin;
 
-            $added = $tad->set_user_info([
-                'pin' => $bio->biometric_id,
-                'name' => $bio->name ?: (string) $bio->biometric_id,
-                'privilege' => $devicePri,
-                'password' => '',
-                'card' => '',
-                'group' => 1,
-                'tz1' => 1,
-                'tz2' => 0,
-                'tz3' => 0,
-            ]);
+            // 1. Provision/update user with explicit PIN=PIN2, Group=1, TZ1=1, Card=0 + RefreshDB (without DeleteUser)
+            $added = $this->setUserInfoWithoutDelete($device, $targetPin, $name, $devicePri);
+            if (!$added) {
+                return false;
+            }
 
-            $templates = $this->decodeTemplates($bio->biometric);
-            if ($added && !empty($templates)) {
+            // 2. Push algorithm-compatible fingerprint templates for this device
+            $targetAlgo = method_exists($device, 'getFingerprintAlgorithm') ? $device->getFingerprintAlgorithm() : null;
+            $templates = ($targetAlgo && method_exists($bio, 'getTemplatesForAlgorithm'))
+                ? $bio->getTemplatesForAlgorithm($targetAlgo)
+                : $this->decodeTemplates($bio->biometric);
+
+            if (!empty($templates)) {
+                $location = "http://{$ip}:{$soapPort}/iWsService";
+                $soapClient = new \SoapClient(null, [
+                    'location' => $location,
+                    'uri' => 'http://www.zksoftware/Service/message/',
+                    'connection_timeout' => 2,
+                    'exceptions' => true,
+                ]);
+
+                $pushedAnyTemplate = false;
                 foreach ($templates as $row) {
                     $fid = $row['Finger_ID'] ?? $row['FID'] ?? null;
                     $template = $row['Template'] ?? $row['TMP'] ?? null;
                     if ($fid !== null && !empty($template)) {
-                        $tad->set_user_template([
-                            'pin' => $bio->biometric_id,
-                            'finger_id' => $fid,
-                            'size' => $row['Size'] ?? strlen($template),
-                            'valid' => $row['Valid'] ?? '1',
-                            'template' => $template,
-                        ]);
+                        $size = $row['Size'] ?? strlen($template);
+                        $valid = $row['Valid'] ?? '1';
+                        $tmplXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                            . "<SetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg>"
+                            . "<PIN>{$targetPin}</PIN>"
+                            . "<FingerID>{$fid}</FingerID>"
+                            . "<Size>{$size}</Size>"
+                            . "<Valid>{$valid}</Valid>"
+                            . "<Template>{$template}</Template>"
+                            . "</Arg></SetUserTemplate>";
+                        $soapClient->__doRequest($tmplXml, $location, '', SOAP_1_1);
+                        $pushedAnyTemplate = true;
                     }
+                }
+
+                // 3. Re-enforce Group=1, TZ1=1 + RefreshDB after template upload so live verification never says Invalid time period
+                if ($pushedAnyTemplate) {
+                    $this->setUserInfoWithoutDelete($device, $targetPin, $name, $devicePri);
                 }
             }
 
-            return (bool) $added;
+            return true;
         } catch (\Throwable $e) {
             Log::channel('device_logs')->warning("BiometricDeviceControlService::pushUserToDeviceDirect failed for {$device->ip_address}: {$e->getMessage()}");
 
@@ -438,24 +493,34 @@ class BiometricDeviceControlService
     }
 
     /**
-     * Delete a single finger template from a specific device via TAD-PHP (leaves other fingers intact).
+     * Delete a single finger template from a specific device.
+     * Note: ZKTeco SOAP <DeleteTemplate> wipes ALL fingers for a PIN and TADSoap has no
+     * per-finger delete command, so single-finger deletion is dispatched safely via ADMS
+     * (DATA DELETE FINGERTMP) rather than calling an unsupported TAD method.
      */
     public function deleteFingerprintTemplateDirect(Devices $device, int $biometricId, int $fingerId): bool
     {
-        $tad = $this->connectTad($device);
-        if (!$tad) {
+        if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
             return false;
         }
 
-        try {
-            $tad->delete_user_template(['pin' => (string) $biometricId, 'finger_id' => $fingerId]);
-
-            return true;
-        } catch (\Throwable $e) {
-            Log::channel('device_logs')->warning("BiometricDeviceControlService::deleteFingerprintTemplateDirect failed: {$e->getMessage()}");
-
+        $sn = trim((string) ($device->serial_number ?? ''));
+        if ($sn === '' || $sn === 'Fail!') {
             return false;
         }
+
+        $targetPin = $biometricId;
+        if ((bool) ($device->is_hrbliz ?? false)) {
+            $bio = Biometrics::where('biometric_id', $biometricId)->first();
+            if (!$bio || empty($bio->hrbliz_biometric_id)) {
+                return false;
+            }
+            $targetPin = (int) $bio->hrbliz_biometric_id;
+        }
+
+        $this->queueAdmsCommand($sn, "DATA DELETE FINGERTMP\tPIN={$targetPin}\tFID={$fingerId}");
+
+        return true;
     }
 
     /**

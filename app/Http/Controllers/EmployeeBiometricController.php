@@ -146,15 +146,17 @@ class EmployeeBiometricController extends Controller
                 $bioRecord->update($updateData);
             }
 
-            // 1. Queue DATA USER with dual PIN (PIN and PIN2) to target registration device ADMS queue
+            // 1. Queue DATA USER with dual PIN (PIN and PIN2) + Grp=1 & TZ=1 to target registration device(s) ADMS queue
             $userCommand = "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devPrivilege}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
-            $primaryDevice = $targetDevices->first();
-            if ($primaryDevice && !empty($primaryDevice->serial_number)) {
-                $this->deviceControl->queueAdmsCommand($primaryDevice->serial_number, $userCommand);
-            }
-
-            // 2. Direct SOAP push (preserves existing templates via SetUserInfo without DeleteUser)
             foreach ($targetDevices as $device) {
+                if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
+                    continue;
+                }
+                if (!empty($device->serial_number)) {
+                    $this->deviceControl->queueAdmsCommand($device->serial_number, $userCommand);
+                }
+
+                // 2. Direct SOAP push (preserves existing templates via SetUserInfo without DeleteUser + RefreshDB)
                 try {
                     $this->deviceControl->setUserInfoWithoutDelete($device, (string) $biometricId, $name, $devPrivilege);
                 } catch (\Throwable) {
@@ -347,6 +349,16 @@ class EmployeeBiometricController extends Controller
                         $successCount++;
                         $pulledIds[] = $biometricId;
 
+                        // Immediately enforce Group=1, TZ1=1 + RefreshDB on the registration device itself
+                        // so live test scans on the terminal never show "Invalid time period"
+                        try {
+                            $pulledBio = Biometrics::where('biometric_id', $biometricId)->first();
+                            $resolvedName = $pulledBio?->name ?: $this->deviceControl->resolveEmployeeName($biometricId);
+                            $devPri = ($pulledBio && ((int) $pulledBio->privilege === 1 || (int) $pulledBio->privilege === 14)) ? 14 : 0;
+                            $this->deviceControl->setUserInfoWithoutDelete($device, (string) $biometricId, $resolvedName, $devPri);
+                        } catch (\Throwable) {
+                        }
+
                         // Broadcast newly pulled templates via ADMS queue immediately
                         try {
                             $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
@@ -370,6 +382,19 @@ class EmployeeBiometricController extends Controller
                                 $fetched = true;
                                 $successCount++;
                                 $pulledIds[] = $biometricId;
+                                try {
+                                    $primaryReg = $devices->first();
+                                    if ($primaryReg) {
+                                        $devPri = ((int) $existingBio->privilege === 1 || (int) $existingBio->privilege === 14) ? 14 : 0;
+                                        $this->deviceControl->setUserInfoWithoutDelete(
+                                            $primaryReg,
+                                            (string) $biometricId,
+                                            $existingBio->name ?: $this->deviceControl->resolveEmployeeName($biometricId),
+                                            $devPri
+                                        );
+                                    }
+                                } catch (\Throwable) {
+                                }
                                 try {
                                     $this->deviceControl->syncUserAndTemplatesViaAdms($biometricId);
                                 } catch (\Throwable) {

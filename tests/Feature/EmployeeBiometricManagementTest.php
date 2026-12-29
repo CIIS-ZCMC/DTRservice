@@ -320,3 +320,68 @@ test('pull-registering succeeds cleanly when finger is already synced via ADMS w
         ->assertJsonPath('success', true)
         ->assertJsonPath('stats.successful_fetches', 1);
 });
+
+test('single standalone registration device pushing TZ=0 still receives Grp=1 TZ=1 timezone fix', function () {
+    Devices::create([
+        'device_name' => 'SOLO-REG-TERMINAL',
+        'serial_number' => 'SN_SOLO_REG',
+        'ip_address' => '192.168.1.99',
+        'is_active' => 1,
+        'is_registration' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    $payload = "PIN=555\tName=Solo Test User\tPri=0\tPasswd=\tCard=0\tGrp=0\tTZ=0";
+
+    $this->call(
+        'POST',
+        '/iclock/cdata?SN=SN_SOLO_REG&table=USER',
+        [],
+        [],
+        [],
+        ['CONTENT_TYPE' => 'text/plain'],
+        $payload
+    )->assertStatus(200);
+
+    $cmds = app(DeviceCommandService::class)->getAllCommands('SN_SOLO_REG');
+    expect($cmds)->toHaveCount(1);
+    expect($cmds[0]['command'])->toContain('DATA USER PIN=555');
+    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=1");
+});
+
+test('registration terminal pushing enrolled fingerprint receives Grp=1 TZ=1 user reinforcement', function () {
+    Devices::create([
+        'device_name' => 'REG-TERMINAL-1',
+        'serial_number' => 'SN_REG_001',
+        'ip_address' => '192.168.1.50',
+        'is_active' => 1,
+        'is_registration' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::withoutEvents(function () {
+        Biometrics::create([
+            'biometric_id' => 666,
+            'name' => 'Newly Enrolled User',
+            'privilege' => 0,
+            'biometric' => 'NOT_YET_REGISTERED',
+        ]);
+    });
+
+    $payload = "FP PIN=666\tFID=6\tSize=512\tValid=1\tTMP=NEW_ENROLLED_TEMPLATE_DATA";
+
+    $this->call(
+        'POST',
+        '/iclock/cdata?SN=SN_REG_001',
+        [],
+        [],
+        [],
+        ['CONTENT_TYPE' => 'text/plain'],
+        $payload
+    )->assertStatus(200);
+
+    $cmds = app(DeviceCommandService::class)->getAllCommands('SN_REG_001');
+    expect($cmds)->toHaveCount(1);
+    expect($cmds[0]['command'])->toContain("DATA USER PIN=666\tPIN2=666");
+    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=1");
+});
