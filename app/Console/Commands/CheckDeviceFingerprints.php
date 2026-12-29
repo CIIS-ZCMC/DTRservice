@@ -228,11 +228,13 @@ class CheckDeviceFingerprints extends Command
                 $missingFids = $fixTarget['missing_fids'] ?? [];
                 $tad = $fixTarget['tad'] ?? null;
 
-                // 1. Sync User profile and DB templates (enforces Grp=1, TZ=0000000100000000 on device-resolved PIN)
+                // 1. Sync User profile and DB templates (enforces Grp=1, TZ=0000000000000000 on device-resolved badge PIN)
                 $cmdCount = $this->syncService->syncUserAndTemplatesToDevice($targetDev->serial_number, $bioUser ?? $targetPin, false);
 
-                // 2. Immediately apply direct SOAP SetUserInfo (Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB) if online,
-                //    AND queue ADMS DATA USER on any distinct internal PIN so Invalid time period fixes instantly
+                // 2. Immediately apply direct SOAP SetUserInfo (Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB) if online
+                //    so Invalid time period fixes instantly without waiting for ADMS polling.
+                //    Note: NEVER queue ADMS DATA USER using internal IntPIN ($cPin) as PIN= because ADMS DATA USER
+                //    treats PIN= as the badge number (PIN2) and would create bogus duplicate users on the terminal.
                 if ($bioUser) {
                     $name = $bioUser->name ?? 'Unknown';
                     $privilege = $bioUser->privilege ?? 0;
@@ -242,14 +244,6 @@ class CheckDeviceFingerprints extends Command
                         app(\App\Services\BiometricDeviceControlService::class)
                             ->setUserInfoWithoutDelete($targetDev, (string)$targetPin, $name, $devicePri);
                     } catch (\Throwable) {
-                    }
-
-                    foreach ($candPins as $cPin) {
-                        if ($cPin !== $targetPin && $cPin > 0) {
-                            $userCmd = "DATA USER PIN={$cPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
-                            $this->commandService->queueCommand($targetDev->serial_number, $userCmd);
-                            $cmdCount++;
-                        }
                     }
                 }
 
@@ -864,9 +858,10 @@ class CheckDeviceFingerprints extends Command
         $tz1 = (int)($userRow['TZ1'] ?? 0);
         $tz2 = (int)($userRow['TZ2'] ?? 0);
         // Hardware-verified on uFace202 Plus (ZMM720_TFT) & uFace800 (ZMM220_TFT):
-        // SOAP <TZ1> is UseOwnTZ (0=Group, 1=Personal) and <TZ2> is Personal TZ1 (1=24/7).
-        // TZ1=1 with TZ2=0 means UseOwnTZ=1 & PersonalTZ1=0 -> "Invalid time period"!
-        $isTimezoneValid = ($group === 1 && $tz2 === 1);
+        // SOAP <TZ1> is UseOwnTZ (0=Group 1 24/7, 1=Personal) and <TZ2> is Personal TZ1 (1=24/7).
+        // Valid: Grp=1 with TZ:0/0 (ADMS TZ=0000000000000000), TZ:0/1 (SOAP), or TZ:1/1.
+        // Invalid: TZ:1/0 (old TZ=1 -> "Invalid time period"), TZ:0/64 (misparsed ADMS TZ), or Grp!=1.
+        $isTimezoneValid = \App\Services\BiometricSyncService::isValidSoapTimeZones($group, $tz1, $tz2);
 
         $devicePin1 = isset($userRow['PIN']) ? (int)$userRow['PIN'] : null;
         $tzTag = $isTimezoneValid ? "<fg=green>Grp:{$group} TZ:{$tz1}/{$tz2}</>" : "<fg=red;options=bold>Grp:{$group} TZ:{$tz1}/{$tz2} (INVALID)</>";

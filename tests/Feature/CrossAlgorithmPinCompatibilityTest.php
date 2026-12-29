@@ -117,7 +117,7 @@ test('Biometrics model stores both v10 and v9 templates concurrently and filters
     expect($v9List[0]['Template'])->toBe($v9Tmpl);
 });
 
-test('syncUserToAll outputs dual PIN (PIN and PIN2) and maintains Grp=1 & TZ=0000000100000000', function () {
+test('syncUserToAll outputs dual PIN (PIN and PIN2) and maintains Grp=1 & TZ=0000000000000000', function () {
     Devices::create([
         'device_name' => 'V9 Old Terminal',
         'serial_number' => 'V9_OLD_SN',
@@ -156,12 +156,12 @@ test('syncUserToAll outputs dual PIN (PIN and PIN2) and maintains Grp=1 & TZ=000
     expect($cmdsV9)->not->toBeEmpty();
     expect($cmdsV10)->not->toBeEmpty();
 
-    // Verify both commands contain PIN=493\tPIN2=493 and Grp=1\tTZ=0000000100000000
+    // Verify both commands contain PIN=493\tPIN2=493 and Grp=1\tTZ=0000000000000000
     expect($cmdsV9[0]['command'])->toContain("PIN=493\tPIN2=493");
-    expect($cmdsV9[0]['command'])->toContain("Grp=1\tTZ=0000000100000000");
+    expect($cmdsV9[0]['command'])->toContain("Grp=1\tTZ=0000000000000000");
 
     expect($cmdsV10[0]['command'])->toContain("PIN=493\tPIN2=493");
-    expect($cmdsV10[0]['command'])->toContain("Grp=1\tTZ=0000000100000000");
+    expect($cmdsV10[0]['command'])->toContain("Grp=1\tTZ=0000000000000000");
 });
 
 test('generateUserProvisionCommands routes templates according to target device algorithm', function () {

@@ -961,8 +961,8 @@ class SyncMissingBiometricsToDevice extends Command
 
             $devTz1 = trim((string)($devUser['tz1'] ?? ''));
             $devTz2 = trim((string)($devUser['tz2'] ?? ''));
-            if ($devTz2 !== '' && $devTz2 !== '1') {
-                $profileMismatches[] = "TZ ({$devTz1}/{$devTz2} -> 0/1)";
+            if (($devTz1 !== '' || $devTz2 !== '') && !\App\Services\BiometricSyncService::isValidSoapTimeZones(1, (int)$devTz1, (int)$devTz2)) {
+                $profileMismatches[] = "TZ ({$devTz1}/{$devTz2} -> 0/0)";
             }
 
             if (!empty($profileMismatches)) {

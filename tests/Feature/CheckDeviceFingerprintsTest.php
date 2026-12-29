@@ -222,9 +222,22 @@ test('biometrics:check-device with --fix does not queue unsupported DATA UPDATE 
     expect($userCommands)->not->toBeEmpty();
     $firstUserCmd = array_values($userCommands)[0]['command'];
     expect($firstUserCmd)->toContain('Grp=1');
-    expect($firstUserCmd)->toContain('TZ=0000000100000000');
+    expect($firstUserCmd)->toContain('TZ=0000000000000000');
     expect($firstUserCmd)->toContain('PIN=1162');
     expect($firstUserCmd)->toContain('PIN2=1162');
+});
+
+test('BiometricSyncService::isValidSoapTimeZones accepts valid 24/7 states and rejects TZ 1/0 and 0/64', function () {
+    // Valid: Group 1 with UseOwnTZ=0 (TZ 0/0 or 0/1) or Personal TZ #1 (1/1)
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 0))->toBeTrue();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 1))->toBeTrue();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 1, 1))->toBeTrue();
+
+    // Invalid: old broken TZ=1 (1/0), misparsed ADMS TZ=0000000100000000 (0/64), or wrong Group
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 1, 0))->toBeFalse();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 64))->toBeFalse();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(0, 0, 0))->toBeFalse();
+    expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(129, 0, 1))->toBeFalse();
 });
 
 test('ghost slot cleanup queues ADMS deletion across both badge PIN and internal terminal PIN', function () {

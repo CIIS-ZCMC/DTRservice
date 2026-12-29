@@ -321,7 +321,7 @@ test('pull-registering succeeds cleanly when finger is already synced via ADMS w
         ->assertJsonPath('stats.successful_fetches', 1);
 });
 
-test('single standalone registration device pushing TZ=1 still receives Grp=1 TZ=0000000100000000 timezone fix', function () {
+test('single standalone registration device pushing TZ=1 still receives Grp=1 TZ=0000000000000000 timezone fix', function () {
     Devices::create([
         'device_name' => 'SOLO-REG-TERMINAL',
         'serial_number' => 'SN_SOLO_REG',
@@ -346,10 +346,10 @@ test('single standalone registration device pushing TZ=1 still receives Grp=1 TZ
     $cmds = app(DeviceCommandService::class)->getAllCommands('SN_SOLO_REG');
     expect($cmds)->toHaveCount(1);
     expect($cmds[0]['command'])->toContain('DATA USER PIN=555');
-    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=0000000100000000");
+    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=0000000000000000");
 });
 
-test('registration terminal pushing enrolled fingerprint receives Grp=1 TZ=0000000100000000 user reinforcement', function () {
+test('registration terminal pushing enrolled fingerprint receives Grp=1 TZ=0000000000000000 user reinforcement', function () {
     Devices::create([
         'device_name' => 'REG-TERMINAL-1',
         'serial_number' => 'SN_REG_001',
@@ -383,5 +383,5 @@ test('registration terminal pushing enrolled fingerprint receives Grp=1 TZ=00000
     $cmds = app(DeviceCommandService::class)->getAllCommands('SN_REG_001');
     expect($cmds)->toHaveCount(1);
     expect($cmds[0]['command'])->toContain("DATA USER PIN=666\tPIN2=666");
-    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=0000000100000000");
+    expect($cmds[0]['command'])->toContain("Grp=1\tTZ=0000000000000000");
 });

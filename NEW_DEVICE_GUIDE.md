@@ -350,10 +350,10 @@ php artisan biometrics:check-device-match 1162 --json
   *(Contains employee profiles and fingerprint templates verified and stored in the database).*
 
 ### 4. Terminal Says "Invalid time period" on Scan / Testing
-This occurs when a user's Access Control Group or Timezone on a terminal is not set to 24/7 access (`Grp=1, TZ=0000000100000000` in ADMS / `Group=1, TZ1=0, TZ2=1, TZ3=0` in SOAP). Note that `TZ=1` / `TZ1=1, TZ2=0` sets `UseOwnTZ=1` with `PersonalTZ1=0` on `uFace202 Plus` (`ZMM720_TFT`) terminals, which causes "Invalid time period".
+This occurs when a user's Access Control Group or Timezone on a terminal is not set to 24/7 access (`Grp=1, TZ=0000000000000000` in ADMS / `Group=1, TZ1=0, TZ2=0` or `TZ1=0, TZ2=1` in SOAP). Note that `TZ=1` / `TZ1=1, TZ2=0` sets `UseOwnTZ=1` with `PersonalTZ1=0` on `uFace202 Plus` (`ZMM720_TFT`) terminals (causing "Invalid time period"), and `TZ=0000000100000000` in ADMS `DATA USER` is misparsed into `TZ:0/64`.
 * **Auto-Fix via CLI** (or `/devices` -> **Command Runner** -> `biometrics:check-device`):
   ```bash
   php artisan biometrics:check-device <PIN> --all-devices --fix --force
   ```
-* **Auto-Fix via Web UI**: On `/biometrics`, click **Pull & Save Template** (during remote enrollment) or **Push to Registering / Push to Operating** for the affected employee to enforce `Group=1, TZ1=0, TZ2=1, TZ3=0` + `RefreshDB` over SOAP and `Grp=1\tTZ=0000000100000000` over ADMS.
+* **Auto-Fix via Web UI**: On `/biometrics`, click **Pull & Save Template** (during remote enrollment) or **Push to Registering / Push to Operating** for the affected employee to enforce `Group=1, TZ1=0, TZ2=1, TZ3=0` + `RefreshDB` over SOAP and `Grp=1\tTZ=0000000000000000` over ADMS.
 

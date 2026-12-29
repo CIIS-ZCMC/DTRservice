@@ -8,15 +8,17 @@ use Illuminate\Support\Facades\Log;
 class BiometricSyncService
 {
     /**
-     * Hardware-verified 16-char ZKTeco ADMS TimeZone mask (4 x uint16 hex blocks):
-     *   0000 = UseOwnTZ = 0 (inherit Group 1's 24/7 TZ #1)
-     *   0001 = Personal TZ1 = 1 (24/7 TZ #1)
-     *   0000 = Personal TZ2 = 0
-     *   0000 = Personal TZ3 = 0
-     * Note: Sending raw "TZ=1" parses into 0001 0000 0000 0000 (UseOwnTZ=1, TZ1=0),
-     * which causes "Invalid time period" on uFace202 Plus (ZMM720_TFT) terminals.
+     * Hardware-verified 16-char ZKTeco ADMS TimeZone mask:
+     *   0000000000000000 = UseOwnTZ = 0 (inherit Group 1's 24/7 TZ #1), Personal TZ1..3 = 0.
+     * Note:
+     *   - Sending raw "TZ=1" parses into TimeZones={1,0,0,0} (UseOwnTZ=1, PersonalTZ1=0),
+     *     which causes "Invalid time period" on uFace202 Plus (ZMM720_TFT) terminals.
+     *   - Sending "TZ=0000000100000000" in ADMS DATA USER is misparsed by uFace202 Plus & uFace800
+     *     firmware into TimeZones={0,64,0,0} (TZ:0/64, INVALID).
+     *   - Sending "TZ=0000000000000000" matches native uFace OPERLOG payloads and parses cleanly
+     *     to TimeZones={0,0,0,0} (UseOwnTZ=0 -> inherit Group 1's 24/7 TZ #1) across all firmware.
      */
-    public const VALID_ADMS_TZ = '0000000100000000';
+    public const VALID_ADMS_TZ = '0000000000000000';
 
     public static function isValidAdmsTz(?string $tz): bool
     {
@@ -24,7 +26,25 @@ class BiometricSyncService
             return true;
         }
         $normalized = strtoupper(trim($tz));
-        return $normalized === self::VALID_ADMS_TZ || $normalized === '0001000100000000';
+        return $normalized === self::VALID_ADMS_TZ
+            || $normalized === '0000000100000000'
+            || $normalized === '0001000100000000';
+    }
+
+    /**
+     * Validate SOAP GetUserInfo Group/TZ1/TZ2 fields against hardware-verified ZKTeco rules:
+     *   - Group must be 1 (Group 1 -> TZ #1 = 24/7)
+     *   - Either UseOwnTZ=0 (TZ1=0) with clean TZ2 (0 or 1, not corrupted like 64)
+     *   - Or UseOwnTZ=1 (TZ1=1) with Personal TZ1=1 (TZ2=1)
+     */
+    public static function isValidSoapTimeZones(int $group, int $tz1, int $tz2): bool
+    {
+        if ($group !== 1) {
+            return false;
+        }
+
+        return ($tz1 === 0 && ($tz2 === 0 || $tz2 === 1))
+            || ($tz1 === 1 && $tz2 === 1);
     }
 
     public function __construct(
@@ -83,8 +103,8 @@ class BiometricSyncService
         $incomingGrp = $userData['Grp'] ?? $userData['grp'] ?? $userData['Group'] ?? null;
         $incomingTz = $userData['TZ'] ?? $userData['Tz'] ?? $userData['Timezone'] ?? null;
 
-        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=1, TZ=0000000000000000),
-        // queue DATA USER with Grp=1 & TZ=0000000100000000 back to the source device to fix it on the enrolling device itself!
+        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=1, TZ=0001000000000000),
+        // queue DATA USER with Grp=1 & TZ=0000000000000000 back to the source device to fix it on the enrolling device itself!
         // Note: evaluate this BEFORE returning early on empty $targetDevices so single-device setups still get fixed.
         $isGrpInvalid = ($incomingGrp !== null && trim((string)$incomingGrp) !== '1');
         $isTzInvalid = ($incomingTz !== null && !self::isValidAdmsTz((string)$incomingTz));
@@ -94,8 +114,9 @@ class BiometricSyncService
             return 0;
         }
 
-        // In ZCMC DTRService attendance system, all users MUST have Grp=1 and TZ=0000000100000000 (24/7 all-access).
+        // In ZCMC DTRService attendance system, all users MUST have Grp=1 and TZ=0000000000000000 (inherit Group 1's 24/7 TZ #1).
         // Sending TZ=1 sets UseOwnTZ=1 & PersonalTZ1=0 (0001000000000000), causing "Invalid time period" on uFace202 Plus.
+        // Sending TZ=0000000100000000 is misparsed by ADMS DATA USER into TZ:0/64 (INVALID).
         $grp = 1;
         $tz = self::VALID_ADMS_TZ;
 

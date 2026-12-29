@@ -249,7 +249,7 @@ test('overwriting an existing finger on an operating device updates DB template 
     $cmdsTarget = $commandService->getAllCommands('DEV_SN_TARGET');
     expect($cmdsTarget)->toHaveCount(2);
     expect($cmdsTarget[0]['command'])->toContain('DATA USER PIN=99884');
-    expect($cmdsTarget[0]['command'])->toContain('TZ=0000000100000000');
+    expect($cmdsTarget[0]['command'])->toContain('TZ=0000000000000000');
     expect($cmdsTarget[1]['command'])->toContain('DATA UPDATE fingertmp');
     expect($cmdsTarget[1]['command'])->toContain('FID=6');
     expect($cmdsTarget[1]['command'])->toContain('TMP=NEW_OVERWRITTEN_TEMPLATE_6');
@@ -257,7 +257,7 @@ test('overwriting an existing finger on an operating device updates DB template 
     $user->delete();
 });
 
-test('syncing user with incoming TZ=0 forces TZ=0000000100000000 preventing Invalid Time Period', function () {
+test('syncing user with incoming TZ=0 forces TZ=0000000000000000 preventing Invalid Time Period', function () {
     $payload = "PIN=99885\tName=Timezone Test User\tPri=0\tPasswd=\tCard=0\tGrp=0\tTZ=0";
 
     $response = $this->call(
@@ -276,9 +276,9 @@ test('syncing user with incoming TZ=0 forces TZ=0000000100000000 preventing Inva
     $cmds = $commandService->getAllCommands('DEV_SN_TARGET');
     expect($cmds)->toHaveCount(1);
     expect($cmds[0]['command'])->toContain('DATA USER PIN=99885');
-    // Must enforce Grp=1 and TZ=0000000100000000 (24/7 access) instead of Grp=0 and TZ=0
+    // Must enforce Grp=1 and TZ=0000000000000000 (24/7 access) instead of Grp=0 and TZ=0
     expect($cmds[0]['command'])->toContain('Grp=1');
-    expect($cmds[0]['command'])->toContain('TZ=0000000100000000');
+    expect($cmds[0]['command'])->toContain('TZ=0000000000000000');
     expect($cmds[0]['command'])->not->toContain("TZ=0\t");
 
     // DEV_SN_SOURCE also receives corrective command to fix its local memory
@@ -286,7 +286,7 @@ test('syncing user with incoming TZ=0 forces TZ=0000000100000000 preventing Inva
     expect($cmdsSource)->toHaveCount(1);
     expect($cmdsSource[0]['command'])->toContain('DATA USER PIN=99885');
     expect($cmdsSource[0]['command'])->toContain('Grp=1');
-    expect($cmdsSource[0]['command'])->toContain('TZ=0000000100000000');
+    expect($cmdsSource[0]['command'])->toContain('TZ=0000000000000000');
 });
 
 test('pushing user with TZ=0 for existing user whose name and privilege are identical still triggers timezone correction back to device', function () {
@@ -316,7 +316,7 @@ test('pushing user with TZ=0 for existing user whose name and privilege are iden
     expect($cmdsSource)->toHaveCount(1);
     expect($cmdsSource[0]['command'])->toContain('DATA USER PIN=99886');
     expect($cmdsSource[0]['command'])->toContain('Grp=1');
-    expect($cmdsSource[0]['command'])->toContain('TZ=0000000100000000');
+    expect($cmdsSource[0]['command'])->toContain('TZ=0000000000000000');
 });
 
 test('new unknown device connecting via ADMS is automatically registered in devices table with serial number and IP', function () {
