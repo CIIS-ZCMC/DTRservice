@@ -279,6 +279,12 @@
                             <span id="advanceOptionsText">Advance options</span>
                             <i id="advanceOptionsIcon" class="fas fa-cog"></i>
                         </button>
+                        <button id="clearSelectionBtn" type="button"
+                            title="Clear all selected employees"
+                            class="hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-rose-200 text-rose-600 bg-rose-50 hover:bg-rose-100 dark:border-rose-800 dark:text-rose-300 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer whitespace-nowrap">
+                            <i class="fas fa-times"></i>
+                            <span>Clear</span>
+                        </button>
 
                         <!-- Advance Options Dropdown Menu -->
                         <div id="advanceOptionsMenu" class="hidden absolute right-0 top-full mt-1.5 w-64 rounded-xl themed-card shadow-xl z-40 py-1.5 text-sm">
@@ -371,14 +377,79 @@
                 </div>
             </div>
 
+            <!-- Bulk Selection Banner (visible when 1+ employees are selected) -->
+            <div id="selectionBanner" class="hidden px-5 py-2.5 border-t themed-border bg-sky-50/80 dark:bg-sky-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <i class="fas fa-check-square text-sky-600 dark:text-sky-400"></i>
+                    <span id="selectionBannerText" class="themed-text-primary"></span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button id="selectAllFilteredBtn" type="button"
+                        class="hidden px-2.5 py-1 rounded-md font-semibold text-sky-700 dark:text-sky-300 bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition cursor-pointer">
+                    </button>
+                    <button id="selectAllEmployeesBtn" type="button"
+                        class="hidden px-2.5 py-1 rounded-md font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-900/40 transition cursor-pointer">
+                    </button>
+                    <button id="bannerClearSelectionBtn" type="button"
+                        class="px-2.5 py-1 rounded-md font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/60 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer">
+                        <i class="fas fa-times mr-1"></i>Clear selection
+                    </button>
+                </div>
+            </div>
+
+            <!-- Header Checkbox Selection Scope Menu -->
+            <div id="selectAllMenu" class="hidden fixed w-60 rounded-xl themed-card shadow-xl z-50 py-1.5 text-xs">
+                <button type="button" data-select-scope="page"
+                    class="w-full px-3.5 py-2 text-left font-medium themed-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition cursor-pointer">
+                    <span class="flex items-center gap-2">
+                        <i class="far fa-file-alt w-3.5 text-center text-slate-500"></i>
+                        <span>Select this page</span>
+                    </span>
+                    <span id="selectMenuPageCount" class="text-[11px] font-semibold themed-text-muted">0</span>
+                </button>
+                <button type="button" data-select-scope="filtered"
+                    class="w-full px-3.5 py-2 text-left font-medium themed-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition cursor-pointer">
+                    <span class="flex items-center gap-2">
+                        <i class="fas fa-filter w-3.5 text-center text-sky-600"></i>
+                        <span>Select all within filter</span>
+                    </span>
+                    <span id="selectMenuFilteredCount" class="text-[11px] font-semibold text-sky-600 dark:text-sky-400">0</span>
+                </button>
+                <button type="button" data-select-scope="all"
+                    class="w-full px-3.5 py-2 text-left font-medium themed-text-primary hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition cursor-pointer">
+                    <span class="flex items-center gap-2">
+                        <i class="fas fa-users w-3.5 text-center text-indigo-600"></i>
+                        <span>Select all employees</span>
+                    </span>
+                    <span id="selectMenuAllCount" class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">0</span>
+                </button>
+                <div class="my-1 border-t themed-border"></div>
+                <button type="button" data-select-scope="clear" id="selectMenuClearBtn"
+                    class="w-full px-3.5 py-2 text-left font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 transition cursor-pointer">
+                    <i class="fas fa-times-circle w-3.5 text-center"></i>
+                    <span>Clear selection</span>
+                </button>
+            </div>
+
             <!-- Data Table -->
             <div class="overflow-x-auto">
                 <table class="w-full text-left border-collapse">
                     <thead>
                         <tr class="themed-table-head border-y themed-border text-xs font-semibold">
-                            <th class="py-3 pl-5 pr-2 w-10">
-                                <input id="selectAllCheckbox" type="checkbox"
-                                    class="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer" />
+                            <th class="py-3 pl-5 pr-2 w-14">
+                                <div class="inline-flex items-center gap-1">
+                                    <input id="selectAllCheckbox" type="checkbox"
+                                        title="Select/deselect rows on this page"
+                                        class="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer" />
+                                    <button id="selectAllMenuBtn" type="button"
+                                        aria-label="Selection options"
+                                        aria-haspopup="true"
+                                        aria-expanded="false"
+                                        title="Selection options (this page, within filter, all employees, clear)"
+                                        class="w-5 h-5 rounded flex items-center justify-center themed-text-muted hover:text-sky-600 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition cursor-pointer">
+                                        <i class="fas fa-caret-down text-[11px]"></i>
+                                    </button>
+                                </div>
                             </th>
                             <th class="py-3 px-3">Employee name</th>
                             <th class="py-3 px-3 w-36">Biometric ID</th>
@@ -1366,6 +1437,9 @@
                             <div class="text-xs font-medium">No employee biometric records found.</div>
                         </td>
                     </tr>`;
+                const selectAll = document.getElementById('selectAllCheckbox');
+                selectAll.checked = false;
+                selectAll.indeterminate = false;
                 renderPagination(0, 0, 0, 1);
                 return;
             }
@@ -1465,7 +1539,9 @@
 
             const selectAll = document.getElementById('selectAllCheckbox');
             const allOnPageSelected = pageRows.length > 0 && pageRows.every((r) => state.selectedRowIds.has(String(r.id)));
+            const someOnPageSelected = pageRows.some((r) => state.selectedRowIds.has(String(r.id)));
             selectAll.checked = allOnPageSelected;
+            selectAll.indeterminate = !allOnPageSelected && someOnPageSelected;
 
             const totalPages = Math.max(1, Math.ceil(total / state.rowsPerPage));
             renderPagination(startIdx + 1, endIdx, total, totalPages);
@@ -1498,6 +1574,47 @@
             }).join('');
         }
 
+        function getCurrentPageRows() {
+            const startIdx = (state.page - 1) * state.rowsPerPage;
+            return state.filteredRows.slice(startIdx, startIdx + state.rowsPerPage);
+        }
+
+        function hasActiveFilters() {
+            return Boolean(
+                state.search.trim() ||
+                state.filterDate ||
+                state.filterUpdatedDate ||
+                state.filterUpdatedTime
+            );
+        }
+
+        function selectCurrentPage() {
+            getCurrentPageRows().forEach((r) => state.selectedRowIds.add(String(r.id)));
+            renderTable();
+            updateSelectionUI();
+        }
+
+        function selectAllFiltered() {
+            state.selectedRowIds = new Set(state.filteredRows.map((r) => String(r.id)));
+            renderTable();
+            updateSelectionUI();
+        }
+
+        function selectAllEmployees() {
+            state.selectedRowIds = new Set(state.registeredEmployees.map((r) => String(r.id)));
+            renderTable();
+            updateSelectionUI();
+        }
+
+        function clearSelection() {
+            state.selectedRowIds.clear();
+            document.getElementById('advanceOptionsMenu')?.classList.add('hidden');
+            document.getElementById('selectAllMenu')?.classList.add('hidden');
+            document.getElementById('selectAllMenuBtn')?.setAttribute('aria-expanded', 'false');
+            renderTable();
+            updateSelectionUI();
+        }
+
         function updateSelectionUI() {
             const count = state.selectedRowIds.size;
             const btn = document.getElementById('advanceOptionsBtn');
@@ -1505,6 +1622,12 @@
             const icon = document.getElementById('advanceOptionsIcon');
             const singleSection = document.getElementById('singleSelectionMenuSection');
             const label = document.getElementById('withSelectedLabel');
+            const clearBtn = document.getElementById('clearSelectionBtn');
+            const banner = document.getElementById('selectionBanner');
+            const bannerText = document.getElementById('selectionBannerText');
+            const selectFilteredBtn = document.getElementById('selectAllFilteredBtn');
+            const selectAllEmpBtn = document.getElementById('selectAllEmployeesBtn');
+            const bannerClearBtn = document.getElementById('bannerClearSelectionBtn');
 
             if (state.isPerformingBulk) {
                 btn.disabled = true;
@@ -1525,10 +1648,68 @@
                 label.className = 'text-xs font-bold text-sky-700 dark:text-sky-400 whitespace-nowrap';
             }
 
+            if (clearBtn) {
+                clearBtn.classList.toggle('hidden', count === 0);
+                clearBtn.disabled = state.isPerformingBulk;
+            }
+            if (bannerClearBtn) {
+                bannerClearBtn.disabled = state.isPerformingBulk;
+            }
+
             if (count === 1) {
                 singleSection.classList.remove('hidden');
             } else {
                 singleSection.classList.add('hidden');
+            }
+
+            // Update header dropdown scope counts
+            const pageRows = getCurrentPageRows();
+            const totalFiltered = state.filteredRows.length;
+            const totalRegistered = state.registeredEmployees.length;
+            const pageCountEl = document.getElementById('selectMenuPageCount');
+            const filteredCountEl = document.getElementById('selectMenuFilteredCount');
+            const allCountEl = document.getElementById('selectMenuAllCount');
+            const menuClearBtn = document.getElementById('selectMenuClearBtn');
+            if (pageCountEl) pageCountEl.textContent = String(pageRows.length);
+            if (filteredCountEl) filteredCountEl.textContent = String(totalFiltered);
+            if (allCountEl) allCountEl.textContent = String(totalRegistered);
+            if (menuClearBtn) menuClearBtn.disabled = count === 0 || state.isPerformingBulk;
+
+            // Update bulk selection banner
+            if (banner) {
+                if (count === 0) {
+                    banner.classList.add('hidden');
+                } else {
+                    const filteredActive = hasActiveFilters() || totalFiltered !== totalRegistered;
+                    const allFilteredSelected = totalFiltered > 0 && state.filteredRows.every((r) => state.selectedRowIds.has(String(r.id)));
+                    const allRegisteredSelected = totalRegistered > 0 && count === totalRegistered;
+
+                    if (allRegisteredSelected) {
+                        bannerText.innerHTML = `All <strong>${totalRegistered}</strong> employees are selected.`;
+                    } else if (filteredActive && allFilteredSelected && count === totalFiltered) {
+                        bannerText.innerHTML = `All <strong>${totalFiltered}</strong> employee(s) within the current filter are selected.`;
+                    } else {
+                        bannerText.innerHTML = `<strong>${count}</strong> employee(s) selected.`;
+                    }
+
+                    if (filteredActive && totalFiltered > 0 && !allFilteredSelected) {
+                        selectFilteredBtn.textContent = `Select all ${totalFiltered} within filter`;
+                        selectFilteredBtn.classList.remove('hidden');
+                        selectFilteredBtn.disabled = state.isPerformingBulk;
+                    } else {
+                        selectFilteredBtn.classList.add('hidden');
+                    }
+
+                    if (totalRegistered > 0 && !allRegisteredSelected) {
+                        selectAllEmpBtn.textContent = `Select all ${totalRegistered} employees`;
+                        selectAllEmpBtn.classList.remove('hidden');
+                        selectAllEmpBtn.disabled = state.isPerformingBulk;
+                    } else {
+                        selectAllEmpBtn.classList.add('hidden');
+                    }
+
+                    banner.classList.remove('hidden');
+                }
             }
         }
 
@@ -2526,30 +2707,97 @@
                 setSortBy(state.sortBy === 'updated_desc' ? 'updated_asc' : 'updated_desc');
             });
 
-            // Advance Options menu toggle
+            // Advance Options & Selection Scope menus
             const advBtn = document.getElementById('advanceOptionsBtn');
             const advMenu = document.getElementById('advanceOptionsMenu');
+            const selectAllMenuBtn = document.getElementById('selectAllMenuBtn');
+            const selectAllMenu = document.getElementById('selectAllMenu');
+
+            const closeSelectAllMenu = () => {
+                selectAllMenu?.classList.add('hidden');
+                selectAllMenuBtn?.setAttribute('aria-expanded', 'false');
+            };
+
             advBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
+                closeSelectAllMenu();
                 if (!advBtn.disabled) advMenu.classList.toggle('hidden');
             });
+
+            selectAllMenuBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                advMenu.classList.add('hidden');
+                const isHidden = selectAllMenu.classList.contains('hidden');
+                if (isHidden) {
+                    updateSelectionUI();
+                    const rect = selectAllMenuBtn.getBoundingClientRect();
+                    selectAllMenu.style.top = `${rect.bottom + 6}px`;
+                    selectAllMenu.style.left = `${Math.max(8, rect.left - 18)}px`;
+                    selectAllMenu.classList.remove('hidden');
+                    selectAllMenuBtn.setAttribute('aria-expanded', 'true');
+                } else {
+                    closeSelectAllMenu();
+                }
+            });
+
+            selectAllMenu?.querySelectorAll('[data-select-scope]').forEach((item) => {
+                item.addEventListener('click', () => {
+                    const scope = item.dataset.selectScope;
+                    closeSelectAllMenu();
+                    if (scope === 'page') selectCurrentPage();
+                    else if (scope === 'filtered') selectAllFiltered();
+                    else if (scope === 'all') selectAllEmployees();
+                    else if (scope === 'clear') clearSelection();
+                });
+            });
+
             document.addEventListener('click', (e) => {
                 if (!advMenu.contains(e.target) && e.target !== advBtn) {
                     advMenu.classList.add('hidden');
                 }
+                if (selectAllMenu && !selectAllMenu.contains(e.target) && !selectAllMenuBtn.contains(e.target)) {
+                    closeSelectAllMenu();
+                }
             });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    advMenu.classList.add('hidden');
+                    closeSelectAllMenu();
+                }
+            });
+            window.addEventListener('scroll', closeSelectAllMenu, true);
+
             advMenu.querySelectorAll('[data-bulk-action]').forEach((item) => {
                 item.addEventListener('click', () => runBulkAction(item.dataset.bulkAction));
             });
 
+            // Selection banner & toolbar clear/select-all buttons
+            document.getElementById('clearSelectionBtn')?.addEventListener('click', clearSelection);
+            document.getElementById('bannerClearSelectionBtn')?.addEventListener('click', clearSelection);
+            document.getElementById('selectAllFilteredBtn')?.addEventListener('click', selectAllFiltered);
+            document.getElementById('selectAllEmployeesBtn')?.addEventListener('click', selectAllEmployees);
+
             // Table delegation (checkboxes & action buttons)
             document.getElementById('selectAllCheckbox').addEventListener('change', (e) => {
-                const startIdx = (state.page - 1) * state.rowsPerPage;
-                const pageRows = state.filteredRows.slice(startIdx, startIdx + state.rowsPerPage);
-                pageRows.forEach((r) => {
-                    if (e.target.checked) state.selectedRowIds.add(String(r.id));
-                    else state.selectedRowIds.delete(String(r.id));
-                });
+                const pageRows = getCurrentPageRows();
+                if (e.target.checked) {
+                    pageRows.forEach((r) => state.selectedRowIds.add(String(r.id)));
+                } else {
+                    const allRegisteredSelected =
+                        state.registeredEmployees.length > 0 &&
+                        state.selectedRowIds.size === state.registeredEmployees.length;
+                    const allFilteredSelected =
+                        state.filteredRows.length > 0 &&
+                        state.filteredRows.every((r) => state.selectedRowIds.has(String(r.id)));
+
+                    if (allRegisteredSelected) {
+                        state.selectedRowIds.clear();
+                    } else if (allFilteredSelected) {
+                        state.filteredRows.forEach((r) => state.selectedRowIds.delete(String(r.id)));
+                    } else {
+                        pageRows.forEach((r) => state.selectedRowIds.delete(String(r.id)));
+                    }
+                }
                 renderTable();
                 updateSelectionUI();
             });
