@@ -259,6 +259,19 @@
                         </div>
                     </div>
 
+                    <div class="flex items-center gap-2">
+                        <label for="sortBySelect" class="text-xs font-medium themed-text-muted whitespace-nowrap">Arrange By:</label>
+                        <select id="sortBySelect"
+                            aria-label="Arrange records by time"
+                            class="px-3 py-1.5 rounded-lg text-sm themed-input transition cursor-pointer">
+                            <option value="default">Default (Name A–Z)</option>
+                            <option value="updated_desc">Updated: Latest first</option>
+                            <option value="updated_asc">Updated: Oldest first</option>
+                            <option value="registered_desc">Registered: Latest first</option>
+                            <option value="registered_asc">Registered: Oldest first</option>
+                        </select>
+                    </div>
+
                     <div class="relative flex items-center gap-2">
                         <span id="withSelectedLabel" class="text-xs font-medium themed-text-muted whitespace-nowrap">with Selected:</span>
                         <button id="advanceOptionsBtn" type="button" disabled
@@ -354,8 +367,22 @@
                             <th class="py-3 px-3 w-36">Biometric ID</th>
                             <th class="py-3 px-3 min-w-[210px]">Registered Fingers</th>
                             <th class="py-3 px-3">Area</th>
-                            <th class="py-3 px-3 w-44">Date and time registered</th>
-                            <th class="py-3 px-3 w-44">Date and time updated</th>
+                            <th class="py-3 px-3 w-44">
+                                <button type="button" id="sortRegisteredHeaderBtn" data-sort-col="registered"
+                                    class="inline-flex items-center gap-1.5 font-semibold hover:text-sky-600 dark:hover:text-sky-400 transition cursor-pointer"
+                                    title="Click to arrange by date and time registered">
+                                    <span>Date and time registered</span>
+                                    <i id="sortRegisteredIcon" class="fas fa-sort text-[10px] opacity-60"></i>
+                                </button>
+                            </th>
+                            <th class="py-3 px-3 w-44">
+                                <button type="button" id="sortUpdatedHeaderBtn" data-sort-col="updated"
+                                    class="inline-flex items-center gap-1.5 font-semibold hover:text-sky-600 dark:hover:text-sky-400 transition cursor-pointer"
+                                    title="Click to arrange by date and time updated">
+                                    <span>Date and time updated</span>
+                                    <i id="sortUpdatedIcon" class="fas fa-sort text-[10px] opacity-60"></i>
+                                </button>
+                            </th>
                             <th class="py-3 pl-3 pr-5 w-28 text-center">Actions</th>
                         </tr>
                     </thead>
@@ -886,6 +913,7 @@
             filterDate: '',
             filterUpdatedDate: '',
             filterUpdatedTime: '',
+            sortBy: 'default',
             page: 1,
             rowsPerPage: 10,
             isLoading: true,
@@ -971,12 +999,12 @@
         }
 
         function formatDateDisplay(isoStr) {
-            if (!isoStr) return { formatted: '—', timeFormatted: '', day: '', time: '' };
+            if (!isoStr) return { formatted: '—', timeFormatted: '', day: '', time: '', timestamp: null };
             const normalized = typeof isoStr === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(isoStr)
                 ? isoStr.replace(' ', 'T')
                 : isoStr;
             const d = new Date(normalized);
-            if (isNaN(d.getTime())) return { formatted: '—', timeFormatted: '', day: '', time: '' };
+            if (isNaN(d.getTime())) return { formatted: '—', timeFormatted: '', day: '', time: '', timestamp: null };
             const mm = String(d.getMonth() + 1).padStart(2, '0');
             const dd = String(d.getDate()).padStart(2, '0');
             const yyyy = d.getFullYear();
@@ -989,6 +1017,7 @@
                 timeFormatted: `${String(hours12).padStart(2, '0')}:${min} ${ampm}`,
                 day: `${yyyy}-${mm}-${dd}`,
                 time: `${hh24}:${min}`,
+                timestamp: d.getTime(),
             };
         }
 
@@ -1159,10 +1188,12 @@
                     createdFormatted: dateMeta.formatted,
                     createdTimeFormatted: dateMeta.timeFormatted,
                     createdDay: dateMeta.day,
+                    createdTimestamp: dateMeta.timestamp,
                     updatedFormatted: updatedMeta.formatted,
                     updatedTimeFormatted: updatedMeta.timeFormatted,
                     updatedDay: updatedMeta.day,
                     updatedTime: updatedMeta.time,
+                    updatedTimestamp: updatedMeta.timestamp,
                 });
             }
             state.bioLookupMap = map;
@@ -1221,6 +1252,25 @@
         // =========================================================================
         // TABLE FILTERING, SELECTION & RENDERING
         // =========================================================================
+        function syncSortHeaderIcons() {
+            const regIcon = document.getElementById('sortRegisteredIcon');
+            const updIcon = document.getElementById('sortUpdatedIcon');
+            if (regIcon) {
+                regIcon.className = state.sortBy === 'registered_desc'
+                    ? 'fas fa-sort-down text-[11px] text-sky-600 dark:text-sky-400'
+                    : state.sortBy === 'registered_asc'
+                        ? 'fas fa-sort-up text-[11px] text-sky-600 dark:text-sky-400'
+                        : 'fas fa-sort text-[10px] opacity-60';
+            }
+            if (updIcon) {
+                updIcon.className = state.sortBy === 'updated_desc'
+                    ? 'fas fa-sort-down text-[11px] text-sky-600 dark:text-sky-400'
+                    : state.sortBy === 'updated_asc'
+                        ? 'fas fa-sort-up text-[11px] text-sky-600 dark:text-sky-400'
+                        : 'fas fa-sort text-[10px] opacity-60';
+            }
+        }
+
         function applyFiltersAndRender() {
             const q = state.search.trim().toLowerCase();
             const fDate = state.filterDate;
@@ -1247,6 +1297,31 @@
                     (emp.area && emp.area.toLowerCase().includes(q))
                 );
             });
+
+            if (state.sortBy !== 'default') {
+                const isUpdated = state.sortBy.startsWith('updated_');
+                const isAsc = state.sortBy.endsWith('_asc');
+                const tsKey = isUpdated ? 'updatedTimestamp' : 'createdTimestamp';
+
+                state.filteredRows.sort((a, b) => {
+                    const entryA = state.bioLookupMap.get(String(a.biometric_id));
+                    const entryB = state.bioLookupMap.get(String(b.biometric_id));
+                    const tsA = entryA?.[tsKey] ?? null;
+                    const tsB = entryB?.[tsKey] ?? null;
+
+                    if (tsA === null && tsB === null) {
+                        return (a.name || '').localeCompare(b.name || '');
+                    }
+                    if (tsA === null) return 1;
+                    if (tsB === null) return -1;
+                    if (tsA !== tsB) {
+                        return isAsc ? tsA - tsB : tsB - tsA;
+                    }
+                    return (a.name || '').localeCompare(b.name || '');
+                });
+            }
+
+            syncSortHeaderIcons();
 
             const totalPages = Math.max(1, Math.ceil(state.filteredRows.length / state.rowsPerPage));
             if (state.page > totalPages) state.page = totalPages;
@@ -2332,6 +2407,23 @@
                 state.page = 1;
                 syncUpdatedClearBtn();
                 applyFiltersAndRender();
+            });
+
+            const sortBySelect = document.getElementById('sortBySelect');
+            const setSortBy = (value) => {
+                state.sortBy = value;
+                if (sortBySelect) sortBySelect.value = value;
+                state.page = 1;
+                applyFiltersAndRender();
+            };
+            sortBySelect?.addEventListener('change', (e) => {
+                setSortBy(e.target.value);
+            });
+            document.getElementById('sortRegisteredHeaderBtn')?.addEventListener('click', () => {
+                setSortBy(state.sortBy === 'registered_desc' ? 'registered_asc' : 'registered_desc');
+            });
+            document.getElementById('sortUpdatedHeaderBtn')?.addEventListener('click', () => {
+                setSortBy(state.sortBy === 'updated_desc' ? 'updated_asc' : 'updated_desc');
             });
 
             // Advance Options menu toggle
