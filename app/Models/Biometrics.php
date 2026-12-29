@@ -193,25 +193,23 @@ class Biometrics extends Model
 
     /**
      * Get the device-appropriate PIN for this biometric record.
-     * Returns hrbliz_biometric_id for HRBLIZ devices (or biometric_id if no hrbliz_biometric_id is registered),
-     * or biometric_id for standard devices.
+     *   - is_hrbliz = 1 -> strictly returns hrbliz_biometric_id (null if not mapped; never falls back to biometric_id)
+     *   - is_hrbliz = 0 -> returns default biometric_id
      *
      * @param \App\Models\Devices|bool $deviceOrIsHrbliz
      * @return int|null
      */
     public function getPinForDevice(\App\Models\Devices|bool $deviceOrIsHrbliz): ?int
     {
-        $isHrbliz = $deviceOrIsHrbliz instanceof \App\Models\Devices 
-            ? (bool)$deviceOrIsHrbliz->is_hrbliz 
+        $isHrbliz = $deviceOrIsHrbliz instanceof \App\Models\Devices
+            ? $deviceOrIsHrbliz->isHrblizTerminal()
             : (bool)$deviceOrIsHrbliz;
 
         if ($isHrbliz) {
-            return $this->hrbliz_biometric_id 
-                ? (int)$this->hrbliz_biometric_id 
-                : ($this->biometric_id ? (int)$this->biometric_id : null);
+            return !empty($this->hrbliz_biometric_id) ? (int)$this->hrbliz_biometric_id : null;
         }
 
-        return $this->biometric_id ? (int)$this->biometric_id : null;
+        return !empty($this->biometric_id) ? (int)$this->biometric_id : null;
     }
 
    /**

@@ -173,7 +173,7 @@ class CheckDeviceFingerprints extends Command
                 ];
             }
 
-            if ($row['_status'] !== 'IN_SYNC' && $row['_status'] !== 'OFFLINE') {
+            if ($row['_status'] !== 'IN_SYNC' && $row['_status'] !== 'OFFLINE' && $row['_status'] !== 'SKIPPED') {
                 $devicesToFix[] = [
                     'device' => $dev,
                     'target_pin' => $deviceTargetPin,
@@ -413,12 +413,19 @@ class CheckDeviceFingerprints extends Command
     {
         $entries = [];
         foreach ($devices as $index => $dev) {
-            if ($dev->is_hrbliz) {
-                $deviceTargetPin = ($bioUser && !empty($bioUser->hrbliz_biometric_id))
-                    ? (int)$bioUser->hrbliz_biometric_id
-                    : ($bioUser ? null : $pin);
-            } else {
-                $deviceTargetPin = $bioUser ? (int)$bioUser->biometric_id : $pin;
+            $deviceTargetPin = $dev->resolveSyncPinFor($bioUser, $bioUser ? null : $pin);
+
+            // HRBLIZ terminal (is_hrbliz = 1) with an employee who has no hrbliz_biometric_id mapped:
+            // never inspect or sync using the UMIS biometric_id.
+            if ($dev->isHrblizTerminal() && $bioUser && $deviceTargetPin === null) {
+                $entries[$index] = [
+                    'device' => $dev,
+                    'target_pin' => null,
+                    'inspect_pin' => null,
+                    'skipped' => true,
+                    'row' => $this->buildSkippedNoHrblizIdRow($dev),
+                ];
+                continue;
             }
 
             $inspectPin = $deviceTargetPin ?? $pin;
@@ -426,6 +433,7 @@ class CheckDeviceFingerprints extends Command
                 'device' => $dev,
                 'target_pin' => $deviceTargetPin,
                 'inspect_pin' => $inspectPin,
+                'skipped' => false,
                 'row' => $this->buildEmptyRow($dev, $inspectPin),
             ];
         }
@@ -433,14 +441,20 @@ class CheckDeviceFingerprints extends Command
         // Single device can use inspectDevice directly (with timeout respected)
         if (count($entries) === 1) {
             foreach ($entries as $idx => $entry) {
+                if (!empty($entry['skipped'])) {
+                    continue;
+                }
                 $entries[$idx]['row'] = $this->inspectDevice($entry['device'], $entry['inspect_pin'], $dbSlots, $timeout);
             }
             return array_values($entries);
         }
 
-        // 1. Parallel reachability probe across all valid IPs
+        // 1. Parallel reachability probe across all valid non-skipped IPs
         $probeRequests = [];
         foreach ($entries as $idx => $entry) {
+            if (!empty($entry['skipped'])) {
+                continue;
+            }
             $dev = $entry['device'];
             $ip = $dev->ip_address ?? '0.0.0.0';
             if (empty($ip) || $ip === '0.0.0.0' || ($ip === '127.0.0.1' && !app()->runningUnitTests())) {
@@ -819,6 +833,28 @@ class CheckDeviceFingerprints extends Command
             'v9'  => '<fg=yellow>v9</>',
             default => "<fg=gray>{$algoVersion}</>",
         };
+    }
+
+    protected function buildSkippedNoHrblizIdRow(Devices $device): array
+    {
+        return [
+            'name' => $device->device_name ?? 'Unknown',
+            'sn' => $device->serial_number ?? '-',
+            'ip' => $device->ip_address ?? '-',
+            'algo' => '-',
+            'connection' => '<fg=gray>SKIPPED</>',
+            'user' => '<fg=gray>NO_HRBLIZ_ID</>',
+            'fingers' => '-',
+            'status' => '<fg=gray>SKIPPED (No HRBLIZ ID)</>',
+            '_has_ghost' => false,
+            '_ghost_fids' => [],
+            '_missing_fids' => [],
+            '_candidate_pins' => [],
+            '_tad' => null,
+            '_all_ghosts' => false,
+            '_status' => 'SKIPPED',
+            '_algo' => 'Unknown',
+        ];
     }
 
     protected function buildMissingUserRow(Devices $device, int $pin, string $algoVersion, array $dbSlots, $tad): array

@@ -1302,7 +1302,7 @@ class DeviceController extends Controller
             ->orWhere('ip_address', $sn)
             ->orWhere('ip_address', $request->ip())
             ->first();
-        if ($device && (bool)$device->is_hrbliz && !$device->canReceiveSync()) {
+        if ($device && $device->isHrblizTerminal() && !$device->canReceiveSync()) {
             // HRBLIZ devices with receiver_by_default = 0 strictly only send attendance or DTR.
             // Never dispatch any commands to update data in the device.
             return response("OK\n", 200)->header('Content-Type', 'text/plain');

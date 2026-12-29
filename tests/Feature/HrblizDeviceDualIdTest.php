@@ -183,18 +183,38 @@ test('Biometrics model findByDevicePin resolves dual IDs dynamically', function 
     expect($notFoundOnHrbliz)->toBeNull();
 });
 
-test('Biometrics model getPinForDevice returns correct terminal-specific PIN', function () {
-    $emp = Biometrics::create([
+test('Biometrics model getPinForDevice and Devices::resolveSyncPinFor enforce strict is_hrbliz rule', function () {
+    $mapped = Biometrics::create([
         'biometric_id' => 1001,
         'hrbliz_biometric_id' => 5001,
         'name' => 'Maria Clara',
     ]);
 
-    $hrblizDev = new Devices(['is_hrbliz' => true]);
-    $stdDev = new Devices(['is_hrbliz' => false]);
+    $unmapped = Biometrics::create([
+        'biometric_id' => 1002,
+        'hrbliz_biometric_id' => null,
+        'name' => 'Jose Rizal',
+    ]);
 
-    expect($emp->getPinForDevice($hrblizDev))->toBe(5001)
-        ->and($emp->getPinForDevice($stdDev))->toBe(1001);
+    $hrblizDev = new Devices(['device_name' => 'HRBLIZ - OPD', 'is_hrbliz' => true]);
+    $stdNamedHrbliz = new Devices(['device_name' => 'HRBLIZ - REPURPOSED', 'is_hrbliz' => false]);
+    $stdDev = new Devices(['device_name' => 'Standard Terminal', 'is_hrbliz' => false]);
+
+    // is_hrbliz = 1 -> strictly uses hrbliz_biometric_id (null/skip if unmapped)
+    expect($hrblizDev->isHrblizTerminal())->toBeTrue()
+        ->and($hrblizDev->resolveSyncPinFor($mapped))->toBe(5001)
+        ->and($hrblizDev->resolveSyncPinFor($unmapped))->toBeNull()
+        ->and($mapped->getPinForDevice($hrblizDev))->toBe(5001)
+        ->and($unmapped->getPinForDevice($hrblizDev))->toBeNull();
+
+    // is_hrbliz = 0 -> always uses default biometric_id (even if device_name contains HRBLIZ)
+    expect($stdNamedHrbliz->isHrblizTerminal())->toBeFalse()
+        ->and($stdNamedHrbliz->resolveSyncPinFor($mapped))->toBe(1001)
+        ->and($stdNamedHrbliz->resolveSyncPinFor($unmapped))->toBe(1002)
+        ->and($stdDev->resolveSyncPinFor($mapped))->toBe(1001)
+        ->and($stdDev->resolveSyncPinFor($unmapped))->toBe(1002)
+        ->and($mapped->getPinForDevice($stdDev))->toBe(1001)
+        ->and($unmapped->getPinForDevice($stdDev))->toBe(1002);
 });
 
 test('LogsRepository dynamically translates HRBLIZ PINs to canonical biometric_id', function () {

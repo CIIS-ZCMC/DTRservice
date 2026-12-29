@@ -19,6 +19,8 @@ beforeEach(function () {
             $table->boolean('is_active')->default(1);
             $table->boolean('is_registration')->default(0);
             $table->boolean('for_attendance')->default(1);
+            $table->boolean('is_hrbliz')->default(0);
+            $table->boolean('receiver_by_default')->default(1);
             $table->timestamp('last_seen_at')->nullable();
             $table->timestamps();
         });
@@ -28,6 +30,7 @@ beforeEach(function () {
         Schema::create('biometrics', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('biometric_id')->unique();
+            $table->unsignedBigInteger('hrbliz_biometric_id')->nullable();
             $table->string('name')->nullable();
             $table->integer('privilege')->default(0);
             $table->longText('biometric')->nullable();
@@ -238,6 +241,48 @@ test('BiometricSyncService::isValidSoapTimeZones accepts valid 24/7 states and r
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(1, 0, 64))->toBeFalse();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(0, 0, 0))->toBeFalse();
     expect(\App\Services\BiometricSyncService::isValidSoapTimeZones(129, 0, 1))->toBeFalse();
+});
+
+test('biometrics:check-device skips is_hrbliz=1 devices when user has no hrbliz_biometric_id', function () {
+    Devices::create([
+        'device_name' => 'HRBLIZ - OPD',
+        'serial_number' => 'SN_HRBLIZ_OPD',
+        'ip_address' => '192.168.1.216',
+        'is_active' => 1,
+        'is_hrbliz' => 1,
+        'receiver_by_default' => 1,
+    ]);
+
+    Biometrics::create([
+        'biometric_id' => 2800,
+        'hrbliz_biometric_id' => null,
+        'name' => 'Unmapped User',
+        'privilege' => 0,
+        'biometric' => json_encode([
+            ['Finger_ID' => '6', 'Size' => '512', 'Valid' => '1', 'Template' => 'V10_TMP_6'],
+        ]),
+    ]);
+
+    $this->artisan('biometrics:check-device', [
+        'pin' => 2800,
+        'device_sn' => 'SN_HRBLIZ_OPD',
+        '--fix' => true,
+        '--force' => true,
+    ])
+        ->expectsOutputToContain('NO_HRBLIZ_ID')
+        ->assertExitCode(0);
+
+    $cmds = app(\App\Services\DeviceCommandService::class)->getAllCommands('SN_HRBLIZ_OPD');
+    expect($cmds)->toBeEmpty();
+
+    // Also verify status text directly via Artisan::call output
+    \Illuminate\Support\Facades\Artisan::call('biometrics:check-device', [
+        'pin' => 2800,
+        'device_sn' => 'SN_HRBLIZ_OPD',
+    ]);
+    $out = \Illuminate\Support\Facades\Artisan::output();
+    expect($out)->toContain('NO_HRBLIZ_ID')
+        ->and($out)->toContain('SKIPPED (No HRBLIZ ID)');
 });
 
 test('ghost slot cleanup queues ADMS deletion across both badge PIN and internal terminal PIN', function () {

@@ -144,17 +144,47 @@ class Devices extends Model
      }
 
     /**
+     * Determine whether this terminal is configured as an HRBLIZ terminal.
+     * Strictly governed by the `is_hrbliz` column:
+     *   - is_hrbliz = 1 -> HRBLIZ terminal (strictly syncs with hrbliz_biometric_id only)
+     *   - is_hrbliz = 0 -> Standard terminal (syncs with default biometric_id)
+     */
+    public function isHrblizTerminal(): bool
+    {
+        return (bool) ($this->is_hrbliz ?? false);
+    }
+
+    /**
+     * Resolve the exact PIN to use when syncing/pushing a biometric record to this device.
+     *   - is_hrbliz = 1 -> returns hrbliz_biometric_id, or null (skip) if user has no hrbliz_biometric_id
+     *   - is_hrbliz = 0 -> returns default biometric_id (or $fallbackPin)
+     */
+    public function resolveSyncPinFor(?\App\Models\Biometrics $bio, int|string|null $fallbackPin = null): ?int
+    {
+        if ($this->isHrblizTerminal()) {
+            $hrblizPin = $bio?->hrbliz_biometric_id;
+            return !empty($hrblizPin) && (int) $hrblizPin > 0 ? (int) $hrblizPin : null;
+        }
+
+        if ($bio && !empty($bio->biometric_id) && (int) $bio->biometric_id > 0) {
+            return (int) $bio->biometric_id;
+        }
+
+        return ($fallbackPin !== null && (int) $fallbackPin > 0) ? (int) $fallbackPin : null;
+    }
+
+    /**
      * Check if this device is eligible to receive biometric sync updates.
      * HRBLIZ terminals (is_hrbliz = 1) can only receive sync if receiver_by_default is set to 1.
      * If is_hrbliz = 1 and receiver_by_default = 0, it is strictly skipped (send-only attendance mode).
-     * Standard terminals receive sync unless receiver_by_default is explicitly 0.
+     * Standard terminals (is_hrbliz = 0) receive sync unless receiver_by_default is explicitly 0.
      */
     public function canReceiveSync(): bool
     {
         $raw = $this->attributes['receiver_by_default'] ?? null;
         $isReceiver = ($raw !== false && $raw !== 0 && $raw !== '0' && $raw !== null);
 
-        if ($this->is_hrbliz) {
+        if ($this->isHrblizTerminal()) {
             return $isReceiver;
         }
 

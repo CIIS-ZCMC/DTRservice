@@ -146,19 +146,24 @@ class EmployeeBiometricController extends Controller
                 $bioRecord->update($updateData);
             }
 
-            // 1. Queue DATA USER with dual PIN (PIN and PIN2) + Grp=1 & TZ=0000000100000000 to target registration device(s) ADMS queue
-            $userCommand = "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devPrivilege}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
+            // 1. Queue DATA USER with dual PIN (PIN and PIN2) + Grp=1 & TZ=0000000000000000 to target registration device(s) ADMS queue
+            //    Respects is_hrbliz: is_hrbliz = 1 uses hrbliz_biometric_id (skip if unmapped); is_hrbliz = 0 uses default biometric_id.
             foreach ($targetDevices as $device) {
                 if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
                     continue;
                 }
+                $targetPin = $device->resolveSyncPinFor($bioRecord, $biometricId);
+                if ($targetPin === null) {
+                    continue;
+                }
+                $userCommand = "DATA USER PIN={$targetPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devPrivilege}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
                 if (!empty($device->serial_number)) {
                     $this->deviceControl->queueAdmsCommand($device->serial_number, $userCommand);
                 }
 
                 // 2. Direct SOAP push (preserves existing templates via SetUserInfo without DeleteUser + RefreshDB)
                 try {
-                    $this->deviceControl->setUserInfoWithoutDelete($device, (string) $biometricId, $name, $devPrivilege);
+                    $this->deviceControl->setUserInfoWithoutDelete($device, (string) $targetPin, $name, $devPrivilege);
                 } catch (\Throwable) {
                 }
             }
@@ -209,6 +214,13 @@ class EmployeeBiometricController extends Controller
             }
 
             $bio = Biometrics::where('biometric_id', $biometricId)->first();
+            $targetPin = $device->resolveSyncPinFor($bio, $biometricId);
+            if ($targetPin === null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Cannot enroll on HRBLIZ device {$device->device_name}: employee has no hrbliz_biometric_id mapped.",
+                ], 422);
+            }
             $userPriv = $bio?->privilege ?? 0;
             $devicePri = ((int) $userPriv === 1 || (int) $userPriv === 14) ? 14 : 0;
 
@@ -216,14 +228,14 @@ class EmployeeBiometricController extends Controller
             if (!empty($device->serial_number)) {
                 $this->deviceControl->queueAdmsCommand(
                     $device->serial_number,
-                    "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ
+                    "DATA USER PIN={$targetPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ
                 );
             }
 
             // 1. Instant real-time UDP trigger
             $udpSuccess = false;
             try {
-                $udpSuccess = $this->deviceControl->triggerRemoteEnrollment($device, $biometricId, $fingerId, $name);
+                $udpSuccess = $this->deviceControl->triggerRemoteEnrollment($device, $targetPin, $fingerId, $name);
             } catch (\Throwable $e) {
                 Log::channel('device_logs')->warning('startRemoteEnrollment UDP trigger error: ' . $e->getMessage());
             }
@@ -232,7 +244,7 @@ class EmployeeBiometricController extends Controller
             if (!$udpSuccess && !empty($device->serial_number)) {
                 $this->deviceControl->queueAdmsCommand(
                     $device->serial_number,
-                    "ENROLL_FP PIN={$biometricId}\tFID={$fingerId}\tRETRY=3\tOVERWRITE=1"
+                    "ENROLL_FP PIN={$targetPin}\tFID={$fingerId}\tRETRY=3\tOVERWRITE=1"
                 );
             }
 

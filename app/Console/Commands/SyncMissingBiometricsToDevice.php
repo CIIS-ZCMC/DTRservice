@@ -399,17 +399,13 @@ class SyncMissingBiometricsToDevice extends Command
     }
 
     /**
-     * Resolve the target PIN for a given device & user model.
+     * Resolve the target PIN for a given device & user model:
+     *   - is_hrbliz = 1 -> strictly hrbliz_biometric_id (null if unmapped)
+     *   - is_hrbliz = 0 -> default biometric_id
      */
     protected function resolveTargetPin(Devices $device, Biometrics $user): ?int
     {
-        if ((bool)($device->is_hrbliz ?? false)) {
-            $hrblizPin = (int)($user->hrbliz_biometric_id ?? 0);
-            return $hrblizPin > 0 ? $hrblizPin : null;
-        }
-
-        $pin = (int)($user->biometric_id ?? 0);
-        return $pin > 0 ? $pin : null;
+        return $device->resolveSyncPinFor($user);
     }
 
     /**

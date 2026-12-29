@@ -631,14 +631,14 @@ class BiometricSyncService
     }
 
     /**
-     * Resolve the target PIN for a device.
-     * HRBLIZ devices (is_hrbliz = 1) strictly require hrbliz_biometric_id and never fall back to biometric_id.
+     * Resolve the target PIN for a device:
+     *   - is_hrbliz = 1 -> strictly requires hrbliz_biometric_id (returns null if unmapped)
+     *   - is_hrbliz = 0 -> uses default biometric_id (or fallback PIN)
      */
     protected function resolveTargetPinForDevice(?Devices $device, ?\App\Models\Biometrics $bioModel, string|int|null $fallbackPin = null): string|int|null
     {
-        if ($device && (bool)$device->is_hrbliz) {
-            $hrblizPin = $bioModel?->hrbliz_biometric_id;
-            return !empty($hrblizPin) ? $hrblizPin : null;
+        if ($device) {
+            return $device->resolveSyncPinFor($bioModel, $fallbackPin);
         }
 
         return $bioModel?->biometric_id ?: $fallbackPin;

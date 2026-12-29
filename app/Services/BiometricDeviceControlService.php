@@ -410,15 +410,13 @@ class BiometricDeviceControlService
             return false;
         }
 
-        // Resolve device-appropriate PIN (HRBLIZ devices strictly require hrbliz_biometric_id)
-        if ((bool) ($device->is_hrbliz ?? false)) {
-            if (empty($bio->hrbliz_biometric_id)) {
-                return false;
-            }
-            $targetPin = (string) $bio->hrbliz_biometric_id;
-        } else {
-            $targetPin = (string) $bio->biometric_id;
+        // Resolve device-appropriate PIN:
+        // is_hrbliz = 1 -> strictly hrbliz_biometric_id (skip if missing); is_hrbliz = 0 -> default biometric_id
+        $resolvedPin = $device->resolveSyncPinFor($bio);
+        if ($resolvedPin === null) {
+            return false;
         }
+        $targetPin = (string) $resolvedPin;
 
         $ip = (string) ($device->ip_address ?? '');
         $comKey = (int) ($device->com_key ?? 0);
@@ -526,13 +524,12 @@ class BiometricDeviceControlService
             return false;
         }
 
-        $targetPin = $biometricId;
-        if ((bool) ($device->is_hrbliz ?? false)) {
-            $bio = Biometrics::where('biometric_id', $biometricId)->first();
-            if (!$bio || empty($bio->hrbliz_biometric_id)) {
-                return false;
-            }
-            $targetPin = (int) $bio->hrbliz_biometric_id;
+        $bio = $device->isHrblizTerminal()
+            ? Biometrics::where('biometric_id', $biometricId)->first()
+            : null;
+        $targetPin = $device->resolveSyncPinFor($bio, $biometricId);
+        if ($targetPin === null) {
+            return false;
         }
 
         $this->queueAdmsCommand($sn, "DATA DELETE FINGERTMP\tPIN={$targetPin}\tFID={$fingerId}");
@@ -611,16 +608,8 @@ class BiometricDeviceControlService
                 continue;
             }
 
-            if ((bool) ($dev->is_hrbliz ?? false)) {
-                if (empty($bio->hrbliz_biometric_id)) {
-                    continue;
-                }
-                $targetPin = (int) $bio->hrbliz_biometric_id;
-            } else {
-                $targetPin = (int) $bio->biometric_id;
-            }
-
-            if ($targetPin <= 0) {
+            $targetPin = $dev->resolveSyncPinFor($bio);
+            if ($targetPin === null) {
                 continue;
             }
 
