@@ -222,7 +222,7 @@ test('biometrics:check-device with --fix does not queue unsupported DATA UPDATE 
     expect($userCommands)->not->toBeEmpty();
     $firstUserCmd = array_values($userCommands)[0]['command'];
     expect($firstUserCmd)->toContain('Grp=1');
-    expect($firstUserCmd)->toContain('TZ=1');
+    expect($firstUserCmd)->toContain('TZ=0000000100000000');
     expect($firstUserCmd)->toContain('PIN=1162');
     expect($firstUserCmd)->toContain('PIN2=1162');
 });

@@ -7,6 +7,26 @@ use Illuminate\Support\Facades\Log;
 
 class BiometricSyncService
 {
+    /**
+     * Hardware-verified 16-char ZKTeco ADMS TimeZone mask (4 x uint16 hex blocks):
+     *   0000 = UseOwnTZ = 0 (inherit Group 1's 24/7 TZ #1)
+     *   0001 = Personal TZ1 = 1 (24/7 TZ #1)
+     *   0000 = Personal TZ2 = 0
+     *   0000 = Personal TZ3 = 0
+     * Note: Sending raw "TZ=1" parses into 0001 0000 0000 0000 (UseOwnTZ=1, TZ1=0),
+     * which causes "Invalid time period" on uFace202 Plus (ZMM720_TFT) terminals.
+     */
+    public const VALID_ADMS_TZ = '0000000100000000';
+
+    public static function isValidAdmsTz(?string $tz): bool
+    {
+        if ($tz === null) {
+            return true;
+        }
+        $normalized = strtoupper(trim($tz));
+        return $normalized === self::VALID_ADMS_TZ || $normalized === '0001000100000000';
+    }
+
     public function __construct(
         protected ?DeviceCommandService $commandService = null
     ) {
@@ -63,22 +83,21 @@ class BiometricSyncService
         $incomingGrp = $userData['Grp'] ?? $userData['grp'] ?? $userData['Group'] ?? null;
         $incomingTz = $userData['TZ'] ?? $userData['Tz'] ?? $userData['Timezone'] ?? null;
 
-        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=0000000100000000),
-        // queue DATA USER with Grp=1 & TZ=1 back to the source device to fix it on the enrolling device itself!
+        // If the source device reported an explicit invalid group or timezone (e.g. Grp=129, Grp=0, TZ=0, TZ=1, TZ=0000000000000000),
+        // queue DATA USER with Grp=1 & TZ=0000000100000000 back to the source device to fix it on the enrolling device itself!
         // Note: evaluate this BEFORE returning early on empty $targetDevices so single-device setups still get fixed.
         $isGrpInvalid = ($incomingGrp !== null && trim((string)$incomingGrp) !== '1');
-        $isTzInvalid = ($incomingTz !== null && trim((string)$incomingTz) !== '1');
+        $isTzInvalid = ($incomingTz !== null && !self::isValidAdmsTz((string)$incomingTz));
         $sourceNeedsTimezoneFix = !empty($sourceSn) && ($isGrpInvalid || $isTzInvalid);
 
         if ($targetDevices->isEmpty() && !$sourceNeedsTimezoneFix) {
             return 0;
         }
 
-        // In ZCMC DTRService attendance system, all users MUST have Grp=1 and TZ=1 (24/7 all-access).
-        // Any incoming Grp not equal to 1 (e.g. 0, 129, unassigned) or TZ not equal to 1
-        // (e.g. 0, bitmasks like 0000000100000000, 100000000, empty/null) must be strictly normalized to 1.
+        // In ZCMC DTRService attendance system, all users MUST have Grp=1 and TZ=0000000100000000 (24/7 all-access).
+        // Sending TZ=1 sets UseOwnTZ=1 & PersonalTZ1=0 (0001000000000000), causing "Invalid time period" on uFace202 Plus.
         $grp = 1;
-        $tz = 1;
+        $tz = self::VALID_ADMS_TZ;
 
         $entries = [];
         $command = null;
@@ -166,14 +185,14 @@ class BiometricSyncService
         $privilege = $bioModel?->privilege ?? ($bioData['Pri'] ?? 0);
         $devicePri = ((int)$privilege === 1 || (int)$privilege === 14) ? 14 : 0;
 
-        // 0. If this template came from a registration terminal, re-enforce Grp=1 & TZ=1 on the registration
+        // 0. If this template came from a registration terminal, re-enforce Grp=1 & TZ=0000000100000000 on the registration
         // device itself so immediate post-enrollment test scans never hit "Invalid time period"
         if ($shouldReinforceRegSource) {
             $sourcePin = $this->resolveTargetPinForDevice($sourceDevice, $bioModel, $pin);
             if ($sourcePin && !$this->commandService->hasPendingUserCommand($sourceSn, (int)$sourcePin)) {
                 $entries[] = [
                     'device_sn' => $sourceSn,
-                    'command' => "DATA USER PIN={$sourcePin}\tPIN2={$sourcePin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1",
+                    'command' => "DATA USER PIN={$sourcePin}\tPIN2={$sourcePin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . self::VALID_ADMS_TZ,
                 ];
             }
         }
@@ -195,7 +214,7 @@ class BiometricSyncService
                 $hasPendingUser = $this->commandService->hasPendingUserCommand($device->serial_number, (int)$targetPin);
 
                 if (!$hasPendingUser) {
-                    $userCommand = "DATA USER PIN={$targetPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
+                    $userCommand = "DATA USER PIN={$targetPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . self::VALID_ADMS_TZ;
                     $entries[] = ['device_sn' => $device->serial_number, 'command' => $userCommand];
                 }
             }
@@ -305,8 +324,8 @@ class BiometricSyncService
         $devicePri = ((int)$privilege === 1 || (int)$privilege === 14) ? 14 : 0;
         $commands = [];
 
-        // 1. Create or ensure user profile exists on device (TZ=1 for 24/7 all-access, Grp=1, dual PIN for v9/v10 cross-compatibility)
-        $commands[] = "DATA USER PIN={$pin}\tPIN2={$pin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
+        // 1. Create or ensure user profile exists on device (Grp=1, TZ=0000000100000000 for 24/7 all-access, dual PIN for v9/v10 cross-compatibility)
+        $commands[] = "DATA USER PIN={$pin}\tPIN2={$pin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . self::VALID_ADMS_TZ;
 
         // 2. Fingerprints
         $enrolledFids = [];

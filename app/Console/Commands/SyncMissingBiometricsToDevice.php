@@ -960,14 +960,15 @@ class SyncMissingBiometricsToDevice extends Command
             }
 
             $devTz1 = trim((string)($devUser['tz1'] ?? ''));
-            if ($devTz1 !== '' && $devTz1 !== '1') {
-                $profileMismatches[] = "TZ ({$devTz1} -> 1)";
+            $devTz2 = trim((string)($devUser['tz2'] ?? ''));
+            if ($devTz2 !== '' && $devTz2 !== '1') {
+                $profileMismatches[] = "TZ ({$devTz1}/{$devTz2} -> 0/1)";
             }
 
             if (!empty($profileMismatches)) {
                 $hasProfileMismatch = true;
                 $reasons[] = 'Profile: ' . implode(', ', $profileMismatches);
-                $commands[] = "DATA USER PIN={$pin}\tPIN2={$pin}\tName={$expectedName}\tPri={$expectedPri}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
+                $commands[] = "DATA USER PIN={$pin}\tPIN2={$pin}\tName={$expectedName}\tPri={$expectedPri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
             }
 
             // Check missing or changed fingerprint templates

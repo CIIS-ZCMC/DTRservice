@@ -141,10 +141,10 @@ test('pushes only missing users, missing/changed templates, profile fixes, and g
 
     FakeSyncMissingBiometricsCommand::$snapshotsBySn['DELTA_SN_001'] = [
         'users' => [
-            1001 => ['pin1' => 1, 'pin2' => 1001, 'name' => 'Alice Synced', 'privilege' => 0, 'group' => '1', 'tz1' => '1', 'tz2' => '0', 'tz3' => '0'],
-            1003 => ['pin1' => 3, 'pin2' => 1003, 'name' => 'Charlie OldName', 'privilege' => 0, 'group' => '1', 'tz1' => '0', 'tz2' => '0', 'tz3' => '0'],
+            1001 => ['pin1' => 1, 'pin2' => 1001, 'name' => 'Alice Synced', 'privilege' => 0, 'group' => '1', 'tz1' => '0', 'tz2' => '1', 'tz3' => '0'],
+            1003 => ['pin1' => 3, 'pin2' => 1003, 'name' => 'Charlie OldName', 'privilege' => 0, 'group' => '1', 'tz1' => '1', 'tz2' => '0', 'tz3' => '0'],
             // Unknown user on device not in DB -> must NEVER be deleted
-            9999 => ['pin1' => 99, 'pin2' => 9999, 'name' => 'Local Admin', 'privilege' => 14, 'group' => '1', 'tz1' => '1', 'tz2' => '0', 'tz3' => '0'],
+            9999 => ['pin1' => 99, 'pin2' => 9999, 'name' => 'Local Admin', 'privilege' => 14, 'group' => '1', 'tz1' => '0', 'tz2' => '1', 'tz3' => '0'],
         ],
         'templates' => [
             1001 => [0 => 'TPL_ALICE_0'],
@@ -218,7 +218,7 @@ test('respects --no-clean by not deleting ghost finger slots', function () {
 
     FakeSyncMissingBiometricsCommand::$snapshotsBySn['DELTA_SN_002'] = [
         'users' => [
-            2001 => ['pin1' => 1, 'pin2' => 2001, 'name' => 'No Clean User', 'privilege' => 0, 'group' => '1', 'tz1' => '1', 'tz2' => '0', 'tz3' => '0'],
+            2001 => ['pin1' => 1, 'pin2' => 2001, 'name' => 'No Clean User', 'privilege' => 0, 'group' => '1', 'tz1' => '0', 'tz2' => '1', 'tz3' => '0'],
         ],
         'templates' => [
             2001 => [
@@ -413,8 +413,8 @@ test('handles malformed non-UTF-8 device names cleanly without breaking JSON res
                 'name' => "PE\xD1A, JUA\xC3",
                 'privilege' => 0,
                 'group' => '1',
-                'tz1' => '1',
-                'tz2' => '0',
+                'tz1' => '0',
+                'tz2' => '1',
                 'tz3' => '0',
             ],
         ],

@@ -60,10 +60,13 @@ class BiometricDeviceControlService
     }
 
     /**
-     * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>
-     * (Standard TAD set_user_info deletes the user first and omits <PIN>, which wipes
-     * enrolled templates and causes internal PIN / TZ1=0 "Invalid time period" issues).
-     * Always follows <SetUserInfo> with <RefreshDB> so Group=1 & TZ1=1 take effect immediately.
+     * Set user info on a device via raw SOAP <SetUserInfo> WITHOUT calling <DeleteUser>.
+     * Hardware-verified against ZKTeco uFace202 Plus (ZMM720_TFT) and uFace800 (ZMM220_TFT):
+     *   - SOAP <TZ1> maps to TimeZones[0] (UseOwnTZ: 0 = inherit Group 1's 24/7 TZ #1)
+     *   - SOAP <TZ2> maps to TimeZones[1] (Personal TZ1: 1 = 24/7 TZ #1)
+     *   - SOAP <TZ3> maps to TimeZones[2] (Personal TZ2: 0)
+     * Sending <TZ1>1</TZ1><TZ2>0</TZ2> sets UseOwnTZ=1 & PersonalTZ1=0, causing "Invalid time period"!
+     * Also preserves any existing internal <PIN> mapped to <PIN2> and calls <RefreshDB> immediately.
      */
     public function setUserInfoWithoutDelete(Devices|array $device, string $pin, string $name, int $privilege = 0): bool
     {
@@ -90,22 +93,35 @@ class BiometricDeviceControlService
                 'exceptions' => true,
             ]);
 
+            // Resolve existing internal <PIN> if the user already exists under <PIN2> so we update in-place
+            // without creating a duplicate internal record or detaching existing fingerprint templates.
+            $internalPin = $pin;
+            try {
+                $lookupXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                    . "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$pin}</PIN></Arg></GetUserInfo>";
+                $lookupResp = (string) $soapClient->__doRequest($lookupXml, $location, '', SOAP_1_1);
+                if (preg_match('/<PIN>(\d+)<\/PIN>/', $lookupResp, $pinMatch) && (int) $pinMatch[1] > 0) {
+                    $internalPin = $pinMatch[1];
+                }
+            } catch (\Throwable) {
+            }
+
             $xml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                 . "<SetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg>"
-                . "<PIN>{$pin}</PIN>"
+                . "<PIN>{$internalPin}</PIN>"
                 . "<Name>{$escapedName}</Name>"
                 . "<Password></Password>"
                 . "<Group>1</Group>"
                 . "<Privilege>{$devPriv}</Privilege>"
                 . "<Card>0</Card>"
                 . "<PIN2>{$pin}</PIN2>"
-                . "<TZ1>1</TZ1><TZ2>0</TZ2><TZ3>0</TZ3>"
+                . "<TZ1>0</TZ1><TZ2>1</TZ2><TZ3>0</TZ3>"
                 . "</Arg></SetUserInfo>";
 
             $resp = $soapClient->__doRequest($xml, $location, '', SOAP_1_1);
 
             if (!empty($resp)) {
-                // Flush device user/access-control DB in RAM so Group=1 & TZ1=1 apply immediately on test scans
+                // Flush device user/access-control DB in RAM so Group=1 & TZ=0000000100000000 apply immediately
                 $refreshXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                     . "<RefreshDB><ArgComKey>{$comKey}</ArgComKey></RefreshDB>";
                 $soapClient->__doRequest($refreshXml, $location, '', SOAP_1_1);
@@ -437,6 +453,18 @@ class BiometricDeviceControlService
                     'exceptions' => true,
                 ]);
 
+                // Resolve internal PIN so <SetUserTemplate> attaches to the exact user record updated above
+                $templatePin = $targetPin;
+                try {
+                    $lookupXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
+                        . "<GetUserInfo><ArgComKey>{$comKey}</ArgComKey><Arg><PIN>{$targetPin}</PIN></Arg></GetUserInfo>";
+                    $lookupResp = (string) $soapClient->__doRequest($lookupXml, $location, '', SOAP_1_1);
+                    if (preg_match('/<PIN>(\d+)<\/PIN>/', $lookupResp, $pinMatch) && (int) $pinMatch[1] > 0) {
+                        $templatePin = $pinMatch[1];
+                    }
+                } catch (\Throwable) {
+                }
+
                 $pushedAnyTemplate = false;
                 foreach ($templates as $row) {
                     $fid = $row['Finger_ID'] ?? $row['FID'] ?? null;
@@ -446,7 +474,7 @@ class BiometricDeviceControlService
                         $valid = $row['Valid'] ?? '1';
                         $tmplXml = '<?xml version="1.0" encoding="utf-8" standalone="no"?>'
                             . "<SetUserTemplate><ArgComKey>{$comKey}</ArgComKey><Arg>"
-                            . "<PIN>{$targetPin}</PIN>"
+                            . "<PIN>{$templatePin}</PIN>"
                             . "<FingerID>{$fid}</FingerID>"
                             . "<Size>{$size}</Size>"
                             . "<Valid>{$valid}</Valid>"
@@ -457,7 +485,7 @@ class BiometricDeviceControlService
                     }
                 }
 
-                // 3. Re-enforce Group=1, TZ1=1 + RefreshDB after template upload so live verification never says Invalid time period
+                // 3. Re-enforce Group=1, TZ1=0, TZ2=1 + RefreshDB after template upload so live verification never says Invalid time period
                 if ($pushedAnyTemplate) {
                     $this->setUserInfoWithoutDelete($device, $targetPin, $name, $devicePri);
                 }

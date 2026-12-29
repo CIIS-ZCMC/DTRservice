@@ -1153,10 +1153,10 @@ class DeviceController extends Controller
                     $incomingGrp = $record['Grp'] ?? $record['grp'] ?? $record['Group'] ?? null;
                     $incomingTz = $record['TZ'] ?? $record['Tz'] ?? $record['Timezone'] ?? null;
 
-                    // Group must be strictly 1 and TZ must be strictly 1 for 24/7 attendance access.
-                    // Any explicit non-1 value (e.g. 0, 129, 0000000100000000) triggers timezone/group correction.
+                    // Group must be 1 and TZ must be 0000000100000000 (UseOwnTZ=0, TZ1=1) for 24/7 attendance access.
+                    // Values like TZ=0, TZ=1 (UseOwnTZ=1, TZ1=0), or TZ=0000000000000000 trigger timezone correction.
                     $isGrpInvalid = ($incomingGrp !== null && trim((string)$incomingGrp) !== '1');
-                    $isTzInvalid = ($incomingTz !== null && trim((string)$incomingTz) !== '1');
+                    $isTzInvalid = ($incomingTz !== null && !\App\Services\BiometricSyncService::isValidAdmsTz((string)$incomingTz));
                     $needsTimezoneFix = $isGrpInvalid || $isTzInvalid;
 
                     if (!$isIdentical || $needsTimezoneFix) {

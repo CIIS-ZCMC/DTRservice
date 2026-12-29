@@ -228,17 +228,25 @@ class CheckDeviceFingerprints extends Command
                 $missingFids = $fixTarget['missing_fids'] ?? [];
                 $tad = $fixTarget['tad'] ?? null;
 
-                // 1. Sync User profile and DB templates (enforces Grp=1, TZ=1 on device-resolved PIN)
+                // 1. Sync User profile and DB templates (enforces Grp=1, TZ=0000000100000000 on device-resolved PIN)
                 $cmdCount = $this->syncService->syncUserAndTemplatesToDevice($targetDev->serial_number, $bioUser ?? $targetPin, false);
 
-                // 2. If the terminal has an internal PIN distinct from target PIN, ensure Grp=1 TZ=1 is set on that internal PIN too
+                // 2. Immediately apply direct SOAP SetUserInfo (Group=1, TZ1=0, TZ2=1, TZ3=0 + RefreshDB) if online,
+                //    AND queue ADMS DATA USER on any distinct internal PIN so Invalid time period fixes instantly
                 if ($bioUser) {
                     $name = $bioUser->name ?? 'Unknown';
                     $privilege = $bioUser->privilege ?? 0;
                     $devicePri = ((int)$privilege === 1 || (int)$privilege === 14) ? 14 : 0;
+
+                    try {
+                        app(\App\Services\BiometricDeviceControlService::class)
+                            ->setUserInfoWithoutDelete($targetDev, (string)$targetPin, $name, $devicePri);
+                    } catch (\Throwable) {
+                    }
+
                     foreach ($candPins as $cPin) {
                         if ($cPin !== $targetPin && $cPin > 0) {
-                            $userCmd = "DATA USER PIN={$cPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
+                            $userCmd = "DATA USER PIN={$cPin}\tPIN2={$targetPin}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
                             $this->commandService->queueCommand($targetDev->serial_number, $userCmd);
                             $cmdCount++;
                         }
@@ -853,11 +861,15 @@ class CheckDeviceFingerprints extends Command
         $privilege = (int)($userRow['Privilege'] ?? 0);
         $userRoleLabel = ($privilege === 14) ? 'SuperAdmin' : ($privilege === 1 ? 'Admin' : 'User');
         $group = (int)($userRow['Group'] ?? 1);
-        $tz1 = (int)($userRow['TZ1'] ?? 1);
-        $isTimezoneValid = ($group === 1 && $tz1 === 1);
+        $tz1 = (int)($userRow['TZ1'] ?? 0);
+        $tz2 = (int)($userRow['TZ2'] ?? 0);
+        // Hardware-verified on uFace202 Plus (ZMM720_TFT) & uFace800 (ZMM220_TFT):
+        // SOAP <TZ1> is UseOwnTZ (0=Group, 1=Personal) and <TZ2> is Personal TZ1 (1=24/7).
+        // TZ1=1 with TZ2=0 means UseOwnTZ=1 & PersonalTZ1=0 -> "Invalid time period"!
+        $isTimezoneValid = ($group === 1 && $tz2 === 1);
 
         $devicePin1 = isset($userRow['PIN']) ? (int)$userRow['PIN'] : null;
-        $tzTag = $isTimezoneValid ? "<fg=green>Grp:{$group} TZ:{$tz1}</>" : "<fg=red;options=bold>Grp:{$group} TZ:{$tz1} (INVALID)</>";
+        $tzTag = $isTimezoneValid ? "<fg=green>Grp:{$group} TZ:{$tz1}/{$tz2}</>" : "<fg=red;options=bold>Grp:{$group} TZ:{$tz1}/{$tz2} (INVALID)</>";
         $pinTag = ($devicePin1 && $devicePin1 !== $pin) ? " <fg=gray>IntPIN:{$devicePin1}</>" : '';
         $userDisplay = "<fg=green>YES</>{$pinTag} ({$userRoleLabel}, {$tzTag})";
 
@@ -882,7 +894,7 @@ class CheckDeviceFingerprints extends Command
         $statusCode = 'IN_SYNC';
 
         if (!$isTimezoneValid) {
-            $statusCol = "<fg=red;options=bold>INVALID_TIME_PERIOD (Grp:{$group}, TZ:{$tz1})</>";
+            $statusCol = "<fg=red;options=bold>INVALID_TIME_PERIOD (Grp:{$group}, TZ:{$tz1}/{$tz2})</>";
             $statusCode = 'INVALID_TIME_PERIOD';
         } elseif (!empty($ghostFids) && !empty($missingFids)) {
             $statusCol = "<fg=yellow>MISMATCH (Ghost: " . implode(',', $ghostFids) . ", Missing: " . implode(',', $missingFids) . ")</>";

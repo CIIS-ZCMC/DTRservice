@@ -146,8 +146,8 @@ class EmployeeBiometricController extends Controller
                 $bioRecord->update($updateData);
             }
 
-            // 1. Queue DATA USER with dual PIN (PIN and PIN2) + Grp=1 & TZ=1 to target registration device(s) ADMS queue
-            $userCommand = "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devPrivilege}\tPasswd=\tCard=0\tGrp=1\tTZ=1";
+            // 1. Queue DATA USER with dual PIN (PIN and PIN2) + Grp=1 & TZ=0000000100000000 to target registration device(s) ADMS queue
+            $userCommand = "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devPrivilege}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ;
             foreach ($targetDevices as $device) {
                 if (method_exists($device, 'canReceiveSync') && !$device->canReceiveSync()) {
                     continue;
@@ -216,7 +216,7 @@ class EmployeeBiometricController extends Controller
             if (!empty($device->serial_number)) {
                 $this->deviceControl->queueAdmsCommand(
                     $device->serial_number,
-                    "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=1"
+                    "DATA USER PIN={$biometricId}\tPIN2={$biometricId}\tName={$name}\tPri={$devicePri}\tPasswd=\tCard=0\tGrp=1\tTZ=" . \App\Services\BiometricSyncService::VALID_ADMS_TZ
                 );
             }
 

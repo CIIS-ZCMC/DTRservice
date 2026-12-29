@@ -103,7 +103,7 @@ test('biometrics:sync-device strictly deletes unenrolled finger slots 0-9 and up
     // Check DATA USER
     $userCmd = $cmds[0]['command'];
     expect($userCmd)->toContain('DATA USER PIN=9901');
-    expect($userCmd)->toContain('TZ=1');
+    expect($userCmd)->toContain('TZ=0000000100000000');
 
     // Check Delete commands for slots 0..5, 7..9
     $deleteCmds = array_filter($cmds, fn($c) => str_contains($c['command'], 'DATA DELETE FINGERTMP'));
