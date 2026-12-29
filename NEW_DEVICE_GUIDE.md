@@ -348,3 +348,12 @@ php artisan biometrics:check-device-match 1162 --json
 * **User Profile & Template Verifications**:
   `storage/logs/registration_verified_YYYY-MM-DD.txt`
   *(Contains employee profiles and fingerprint templates verified and stored in the database).*
+
+### 4. Terminal Says "Invalid time period" on Scan / Testing
+This occurs when a user's Access Control Group or Timezone on a terminal is not set to 24/7 access (`Grp=1, TZ=1` / `Group=1, TZ1=1`).
+* **Auto-Fix via CLI** (or `/devices` -> **Command Runner** -> `biometrics:check-device`):
+  ```bash
+  php artisan biometrics:check-device <PIN> --all-devices --fix
+  ```
+* **Auto-Fix via Web UI**: On `/biometrics`, click **Pull & Save Template** (during remote enrollment) or **Push to Registering / Push to Operating** for the affected employee to enforce `Group=1, TZ1=1` + `RefreshDB` over SOAP and `Grp=1\tTZ=1` over ADMS.
+
